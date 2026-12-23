@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -20,21 +21,21 @@ import (
 )
 
 var (
-	_ driver.Conn                           = (*conn)(nil)
-	_ driver.ConnPrepareContext             = (*conn)(nil)
-	_ driver.ConnBeginTx                    = (*conn)(nil)
-	_ driver.ExecerContext                  = (*conn)(nil)
-	_ driver.QueryerContext                 = (*conn)(nil)
-	_ driver.Pinger                         = (*conn)(nil)
-	_ driver.SessionResetter                = (*conn)(nil)
-	_ driver.Validator                      = (*conn)(nil)
-	_ driver.NamedValueChecker              = (*conn)(nil)
-	_ driver.Stmt                           = (*pgStmt)(nil)
-	_ driver.StmtExecContext                = (*pgStmt)(nil)
-	_ driver.StmtQueryContext               = (*pgStmt)(nil)
-	_ driver.NamedValueChecker              = (*pgStmt)(nil)
-	_ driver.Tx                             = (*pgTx)(nil)
-	_ driver.Result                         = (*pgResult)(nil)
+	_ driver.Conn               = (*conn)(nil)
+	_ driver.ConnPrepareContext = (*conn)(nil)
+	_ driver.ConnBeginTx        = (*conn)(nil)
+	_ driver.ExecerContext      = (*conn)(nil)
+	_ driver.QueryerContext     = (*conn)(nil)
+	_ driver.Pinger             = (*conn)(nil)
+	_ driver.SessionResetter    = (*conn)(nil)
+	_ driver.Validator          = (*conn)(nil)
+	_ driver.NamedValueChecker  = (*conn)(nil)
+	_ driver.Stmt               = (*pgStmt)(nil)
+	_ driver.StmtExecContext    = (*pgStmt)(nil)
+	_ driver.StmtQueryContext   = (*pgStmt)(nil)
+	_ driver.NamedValueChecker  = (*pgStmt)(nil)
+	_ driver.Tx                 = (*pgTx)(nil)
+	_ driver.Result             = (*pgResult)(nil)
 )
 
 const terminateWriteTimeout = 200 * time.Millisecond
@@ -60,6 +61,7 @@ type conn struct {
 
 type ctxGuard struct {
 	conn       *conn
+	hasDL      bool
 	cancelDone chan struct{}
 	stop       func() bool
 }
@@ -72,12 +74,17 @@ func (c *conn) beginCtxIO(ctx context.Context) (*ctxGuard, error) {
 		return nil, err
 	}
 	g := &ctxGuard{conn: c}
-	if ctx.Done() != nil {
-		if dl, ok := ctx.Deadline(); ok {
-			if err := c.netConn.SetDeadline(dl); err != nil {
-				return nil, err
+	if dl, ok := ctx.Deadline(); ok {
+		g.hasDL = true
+		if err := c.netConn.SetDeadline(dl); err != nil {
+			c.markBad()
+			if mapped, mappedOK := mapContextErr(ctx, true, err); mappedOK {
+				return nil, mapped
 			}
+			return nil, err
 		}
+	}
+	if ctx.Done() != nil {
 		done := make(chan struct{})
 		g.cancelDone = done
 		g.stop = context.AfterFunc(ctx, func() {
@@ -96,6 +103,8 @@ func (g *ctxGuard) end() {
 		if !g.stop() {
 			<-g.cancelDone
 		}
+	}
+	if g.stop != nil || g.hasDL {
 		_ = g.conn.netConn.SetDeadline(time.Time{})
 	}
 }
@@ -126,15 +135,22 @@ func dialAndConnect(ctx context.Context, cfg *Config) (*conn, error) {
 		return nil, err
 	}
 
+	_, hasDL := ctx.Deadline()
 	network, addr := resolveDialTarget(cfg)
 	rawConn, err := (&net.Dialer{}).DialContext(ctx, network, addr)
 	if err != nil {
+		if mapped, ok := mapContextErr(ctx, hasDL, err); ok {
+			return nil, mapped
+		}
 		return nil, err
 	}
 
 	netConn, err := auth.NegotiateTLS(ctx, rawConn, cfg.SSLMode, tlsCfg)
 	if err != nil {
 		_ = rawConn.Close()
+		if mapped, ok := mapContextErr(ctx, hasDL, err); ok {
+			return nil, mapped
+		}
 		return nil, err
 	}
 
@@ -190,7 +206,7 @@ func (c *conn) startup(ctx context.Context) error {
 		ProtocolVersion: wire.ProtocolVersion3,
 		Parameters:      params,
 	}); err != nil {
-		return c.handleIOError(ctx, err)
+		return c.handleIOError(ctx, guard.hasDL, err)
 	}
 
 	var (
@@ -203,7 +219,7 @@ func (c *conn) startup(ctx context.Context) error {
 	for {
 		msg, err := c.reader.ReadBackend()
 		if err != nil {
-			return c.handleIOError(ctx, err)
+			return c.handleIOError(ctx, guard.hasDL, err)
 		}
 
 		switch m := msg.(type) {
@@ -214,7 +230,7 @@ func (c *conn) startup(ctx context.Context) error {
 			if err := c.writer.WriteFrontend(&wire.PasswordMessage{
 				Password: c.cfg.Password,
 			}); err != nil {
-				return c.handleIOError(ctx, err)
+				return c.handleIOError(ctx, guard.hasDL, err)
 			}
 
 		case *wire.AuthenticationMD5Password:
@@ -222,7 +238,7 @@ func (c *conn) startup(ctx context.Context) error {
 			if err := c.writer.WriteFrontend(&wire.PasswordMessage{
 				Password: hashed,
 			}); err != nil {
-				return c.handleIOError(ctx, err)
+				return c.handleIOError(ctx, guard.hasDL, err)
 			}
 
 		case *wire.AuthenticationSASL:
@@ -242,7 +258,7 @@ func (c *conn) startup(ctx context.Context) error {
 				Mechanism: auth.MechanismSCRAMSHA256,
 				Data:      []byte(clientFirst),
 			}); err != nil {
-				return c.handleIOError(ctx, err)
+				return c.handleIOError(ctx, guard.hasDL, err)
 			}
 
 		case *wire.AuthenticationSASLContinue:
@@ -256,7 +272,7 @@ func (c *conn) startup(ctx context.Context) error {
 			if err := c.writer.WriteFrontend(&wire.SASLResponse{
 				Data: []byte(clientFinal),
 			}); err != nil {
-				return c.handleIOError(ctx, err)
+				return c.handleIOError(ctx, guard.hasDL, err)
 			}
 
 		case *wire.AuthenticationSASLFinal:
@@ -321,12 +337,24 @@ func (c *conn) isBroken() bool {
 	return c.closed.Load() || c.bad.Load()
 }
 
-func (c *conn) handleIOError(ctx context.Context, err error) error {
+func (c *conn) handleIOError(ctx context.Context, hasDL bool, err error) error {
 	c.markBad()
-	if ctx != nil && ctx.Err() != nil {
-		return ctx.Err()
+	if mapped, ok := mapContextErr(ctx, hasDL, err); ok {
+		return mapped
 	}
 	return wrapUnexpectedEOF(err)
+}
+
+func mapContextErr(ctx context.Context, hasDL bool, err error) (error, bool) {
+	if ctx != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr, true
+		}
+	}
+	if hasDL && errors.Is(err, os.ErrDeadlineExceeded) {
+		return context.DeadlineExceeded, true
+	}
+	return err, false
 }
 
 func wrapUnexpectedEOF(err error) error {
@@ -371,6 +399,9 @@ func (c *conn) Ping(ctx context.Context) error {
 		var pgErr *wire.PGError
 		if errors.As(err, &pgErr) {
 			return pgErr
+		}
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return err
 		}
 		return driver.ErrBadConn
 	}
@@ -578,19 +609,19 @@ func (c *conn) roundTripUntilReady(ctx context.Context, msgs ...wire.FrontendMes
 	defer guard.end()
 
 	if err := c.writer.WriteFrontend(msgs...); err != nil {
-		return out, c.handleIOError(ctx, err)
+		return out, c.handleIOError(ctx, guard.hasDL, err)
 	}
 
-	return c.readUntilReady(ctx, out)
+	return c.readUntilReady(ctx, guard.hasDL, out)
 }
 
-func (c *conn) readUntilReady(ctx context.Context, out readyOutcome) (readyOutcome, error) {
+func (c *conn) readUntilReady(ctx context.Context, hasDL bool, out readyOutcome) (readyOutcome, error) {
 	for {
 		msg, err := c.reader.ReadBackend()
 		if err != nil {
 			c.markBad()
-			if ctx != nil && ctx.Err() != nil {
-				return out, ctx.Err()
+			if mapped, ok := mapContextErr(ctx, hasDL, err); ok {
+				return out, mapped
 			}
 			if out.pgErr != nil {
 				return out, out.pgErr
@@ -674,8 +705,9 @@ func (c *conn) startRows(ctx context.Context, initialFields []wire.FieldDescript
 	c.inQuery.Store(true)
 	if err := c.writer.WriteFrontend(msgs...); err != nil {
 		c.inQuery.Store(false)
+		mapped := c.handleIOError(ctx, guard.hasDL, err)
 		guard.end()
-		return nil, c.handleIOError(ctx, err)
+		return nil, mapped
 	}
 
 	var firstErr *wire.PGError
@@ -683,10 +715,10 @@ func (c *conn) startRows(ctx context.Context, initialFields []wire.FieldDescript
 		msg, err := c.reader.ReadBackend()
 		if err != nil {
 			c.inQuery.Store(false)
-			guard.end()
 			c.markBad()
-			if ctx != nil && ctx.Err() != nil {
-				return nil, ctx.Err()
+			guard.end()
+			if mapped, ok := mapContextErr(ctx, guard.hasDL, err); ok {
+				return nil, mapped
 			}
 			if firstErr != nil {
 				return nil, firstErr

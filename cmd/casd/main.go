@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"flag"
 	"fmt"
@@ -13,8 +14,10 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/WillBeebe/pgwire/auth"
 	"github.com/WillBeebe/pgwire/cas"
 	"github.com/WillBeebe/pgwire/cas/mem"
+	"github.com/WillBeebe/pgwire/cas/pg"
 	"github.com/WillBeebe/pgwire/cas/rpc"
 	"github.com/WillBeebe/pgwire/cas/wal"
 )
@@ -35,8 +38,15 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 
 	listenAddr := fs.String("listen", "", "TCP listen address (e.g. 127.0.0.1:7070)")
 	unixPath := fs.String("unix", "", "Unix domain socket path")
-	backend := fs.String("backend", "mem", "Storage backend (mem|wal)")
+	backend := fs.String("backend", "mem", "Storage backend (mem|wal|pg)")
 	walDir := fs.String("wal-dir", "", "WAL directory path (required when -backend=wal)")
+	pgAddr := fs.String("pg-addr", "", "PostgreSQL TCP address host:port (required when -backend=pg)")
+	pgUser := fs.String("pg-user", "postgres", "PostgreSQL role name (when -backend=pg)")
+	pgPassword := fs.String("pg-password", "", "PostgreSQL password (when -backend=pg)")
+	pgDatabase := fs.String("pg-database", "", "PostgreSQL database name (when -backend=pg)")
+	pgTable := fs.String("pg-table", "cas_entries", "PostgreSQL CAS table name (when -backend=pg)")
+	pgSSLMode := fs.String("pg-sslmode", string(auth.SSLPrefer), "PostgreSQL SSL mode: disable|allow|prefer|require|verify-ca|verify-full (when -backend=pg)")
+	pgEnsureSchema := fs.Bool("pg-ensure-schema", false, "Create PostgreSQL CAS table on startup if missing (when -backend=pg)")
 	shutdownTimeout := fs.Duration("shutdown-timeout", 5*time.Second, "Graceful shutdown drain timeout")
 
 	if err := fs.Parse(args); err != nil {
@@ -46,7 +56,17 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		return errors.New("at least one of -listen or -unix must be specified")
 	}
 
-	store, closer, err := openStore(*backend, *walDir)
+	store, closer, err := openStore(ctx, storeConfig{
+		backend:        *backend,
+		walDir:         *walDir,
+		pgAddr:         *pgAddr,
+		pgUser:         *pgUser,
+		pgPassword:     *pgPassword,
+		pgDatabase:     *pgDatabase,
+		pgTable:        *pgTable,
+		pgSSLMode:      *pgSSLMode,
+		pgEnsureSchema: *pgEnsureSchema,
+	})
 	if err != nil {
 		return err
 	}
@@ -143,22 +163,84 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	return runErr
 }
 
-func openStore(backend, walDir string) (cas.Store, io.Closer, error) {
-	switch backend {
+type storeConfig struct {
+	backend        string
+	walDir         string
+	pgAddr         string
+	pgUser         string
+	pgPassword     string
+	pgDatabase     string
+	pgTable        string
+	pgSSLMode      string
+	pgEnsureSchema bool
+}
+
+func openStore(ctx context.Context, cfg storeConfig) (cas.Store, io.Closer, error) {
+	switch cfg.backend {
 	case "mem":
 		m := mem.New()
 		return m, m, nil
 	case "wal":
-		if walDir == "" {
+		if cfg.walDir == "" {
 			return nil, nil, errors.New("-wal-dir is required when -backend=wal")
 		}
-		w, err := wal.OpenCASStore(walDir)
+		w, err := wal.OpenCASStore(cfg.walDir)
 		if err != nil {
-			return nil, nil, fmt.Errorf("open wal store %q: %w", walDir, err)
+			return nil, nil, fmt.Errorf("open wal store %q: %w", cfg.walDir, err)
 		}
 		return w, w, nil
+	case "pg":
+		if cfg.pgAddr == "" {
+			return nil, nil, errors.New("-pg-addr is required when -backend=pg")
+		}
+		sslMode, err := parsePGSSLMode(cfg.pgSSLMode)
+		if err != nil {
+			return nil, nil, err
+		}
+		pgCfg := pg.Config{
+			Addr:     cfg.pgAddr,
+			User:     cfg.pgUser,
+			Password: cfg.pgPassword,
+			Database: cfg.pgDatabase,
+			Table:    cfg.pgTable,
+			SSLMode:  sslMode,
+		}
+		if sslMode == auth.SSLVerifyFull {
+			if host, _, splitErr := net.SplitHostPort(cfg.pgAddr); splitErr == nil && host != "" {
+				pgCfg.TLSConfig = &tls.Config{ServerName: host}
+			}
+		}
+		store, err := pg.Open(ctx, pgCfg)
+		if err != nil {
+			return nil, nil, fmt.Errorf("open pg store %q: %w", cfg.pgAddr, err)
+		}
+		if cfg.pgEnsureSchema {
+			if err := store.EnsureSchema(ctx); err != nil {
+				_ = store.Close()
+				return nil, nil, fmt.Errorf("ensure pg schema: %w", err)
+			}
+		}
+		return store, store, nil
 	default:
-		return nil, nil, fmt.Errorf("unsupported backend %q (supported: mem, wal)", backend)
+		return nil, nil, fmt.Errorf("unsupported backend %q (supported: mem, wal, pg)", cfg.backend)
+	}
+}
+
+func parsePGSSLMode(raw string) (auth.SSLMode, error) {
+	if raw == "" {
+		return auth.SSLPrefer, nil
+	}
+	mode := auth.SSLMode(raw)
+	switch mode {
+	case auth.SSLDisable,
+		auth.SSLAllow,
+		auth.SSLPrefer,
+		auth.SSLRequire,
+		auth.SSLVerifyCA,
+		auth.SSLVerifyFull:
+		return mode, nil
+	default:
+		return "", fmt.Errorf("%w: %q", auth.ErrInvalidSSLMode, raw)
 	}
 }
 
