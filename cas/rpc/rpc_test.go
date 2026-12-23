@@ -234,6 +234,51 @@ func TestContextDeadlineAndCancellationPropagation(t *testing.T) {
 			t.Fatal("server handler did not observe opCancel")
 		}
 	})
+
+	t.Run("timeout_with_early_cancel", func(t *testing.T) {
+		bs := &blockingStore{
+			Store:     mem.New(),
+			entered:   make(chan struct{}, 1),
+			serverErr: make(chan error, 1),
+			release:   make(chan struct{}),
+		}
+		defer close(bs.release)
+
+		_, client := startTestServerClient(t, "tcp", "127.0.0.1:0", bs)
+
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		errCh := make(chan error, 1)
+		go func() {
+			_, err := client.Get(ctx, "slow")
+			errCh <- err
+		}()
+
+		select {
+		case <-bs.entered:
+		case <-time.After(time.Second):
+			t.Fatal("server handler never started")
+		}
+
+		cancel()
+
+		select {
+		case cErr := <-errCh:
+			if !errors.Is(cErr, context.Canceled) {
+				t.Fatalf("client.Get err = %v, want context.Canceled", cErr)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("client.Get did not return after early cancel")
+		}
+
+		select {
+		case sErr := <-bs.serverErr:
+			if !errors.Is(sErr, context.Canceled) {
+				t.Fatalf("server handler ctx err = %v, want context.Canceled", sErr)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("server handler did not observe early opCancel")
+		}
+	})
 }
 
 func TestGracefulShutdownDrainsInFlightRPC(t *testing.T) {
@@ -404,6 +449,150 @@ func TestMalformedWireFrameAndMaxFrameSize(t *testing.T) {
 	if err := c2.Ping(context.Background()); err != nil {
 		t.Fatalf("healthy client Ping err = %v", err)
 	}
+}
+
+type writeFailListener struct {
+	net.Listener
+	failErr error
+}
+
+func (l *writeFailListener) Accept() (net.Conn, error) {
+	c, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	return &writeFailConn{Conn: c, failErr: l.failErr}, nil
+}
+
+type writeFailConn struct {
+	net.Conn
+	failErr error
+}
+
+func (c *writeFailConn) Write(_ []byte) (int, error) {
+	return 0, c.failErr
+}
+
+func callNoHang(t *testing.T, opName string, fn func() error) error {
+	t.Helper()
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- fn()
+	}()
+	select {
+	case err := <-errCh:
+		return err
+	case <-time.After(2 * time.Second):
+		t.Fatalf("%s hung waiting for response", opName)
+		return nil
+	}
+}
+
+func TestOversizedResponseAndWriteErrorDoNotHangClient(t *testing.T) {
+	t.Run("cas_and_batch_response_exceed_max_frame_size", func(t *testing.T) {
+		m := mem.New()
+		defer func() { _ = m.Close() }()
+
+		_, client := startTestServerClient(t, "tcp", "127.0.0.1:0", m, rpc.WithMaxFrameSize(64))
+
+		// CAS request: Key="k" (5B) + ExpVer(8B) + Value(4+30B) + Token(4B) + Epoch(8B) = 59B <= 64B.
+		// CAS response: Key="k" (5B) + Value(4+30B) + Ver(8B) + Epoch(8B) + UpdatedAt(13B) = 68B > 64B.
+		// Error frame is 57B <= 64B, so server sends ErrMalformedFrame without closing conn.
+		err := callNoHang(t, "CompareAndSwap oversized response", func() error {
+			_, err := client.CompareAndSwap(context.Background(), cas.CASRequest{
+				Key:   "k",
+				Value: bytes.Repeat([]byte("x"), 30),
+			})
+			return err
+		})
+		if !errors.Is(err, rpc.ErrMalformedFrame) {
+			t.Fatalf("CompareAndSwap err = %v, want ErrMalformedFrame", err)
+		}
+
+		// Connection remains usable after server returned the error frame.
+		if err := callNoHang(t, "Ping after oversized CAS response", func() error {
+			return client.Ping(context.Background())
+		}); err != nil {
+			t.Fatalf("Ping after oversized CAS response err = %v", err)
+		}
+
+		// Individual keys fit within 64B, but combined BatchGet response exceeds 64B.
+		for _, k := range []string{"a", "b"} {
+			if _, err := client.CompareAndSwap(context.Background(), cas.CASRequest{
+				Key:   k,
+				Value: bytes.Repeat([]byte("v"), 10),
+			}); err != nil {
+				t.Fatalf("seed %s err = %v", k, err)
+			}
+		}
+		err = callNoHang(t, "BatchGet oversized response", func() error {
+			_, err := client.BatchGet(context.Background(), []string{"a", "b"})
+			return err
+		})
+		if !errors.Is(err, rpc.ErrMalformedFrame) {
+			t.Fatalf("BatchGet err = %v, want ErrMalformedFrame", err)
+		}
+
+		if err := callNoHang(t, "Ping after oversized BatchGet response", func() error {
+			return client.Ping(context.Background())
+		}); err != nil {
+			t.Fatalf("Ping after oversized BatchGet response err = %v", err)
+		}
+	})
+
+	t.Run("error_frame_also_exceeds_max_frame_size_forces_close", func(t *testing.T) {
+		m := mem.New()
+		defer func() { _ = m.Close() }()
+
+		// Request: Key="k" (5B) + ExpVer(8B) + Value(4+19B) + Token(4B) + Epoch(8B) = 48B <= 48B.
+		// Response: 57B > 48B, and error frame (~57B) > 48B, so server falls back to forceClose.
+		_, client := startTestServerClient(t, "tcp", "127.0.0.1:0", m, rpc.WithMaxFrameSize(48))
+
+		err := callNoHang(t, "CompareAndSwap tiny maxFrameSize", func() error {
+			_, err := client.CompareAndSwap(context.Background(), cas.CASRequest{
+				Key:   "k",
+				Value: bytes.Repeat([]byte("y"), 19),
+			})
+			return err
+		})
+		if err == nil {
+			t.Fatal("CompareAndSwap unexpectedly succeeded when response and error exceed maxFrameSize")
+		}
+	})
+
+	t.Run("response_socket_write_error_forces_close", func(t *testing.T) {
+		m := mem.New()
+		defer func() { _ = m.Close() }()
+
+		rawLn, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		ln := &writeFailListener{
+			Listener: rawLn,
+			failErr:  errors.New("injected write error"),
+		}
+		srv := rpc.NewServer(m)
+		serveErrCh := make(chan error, 1)
+		go func() { serveErrCh <- srv.Serve(ln) }()
+		defer func() {
+			_ = srv.Close()
+			<-serveErrCh
+		}()
+
+		client, err := rpc.Dial("tcp", rawLn.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = client.Close() }()
+
+		err = callNoHang(t, "Ping with response write error", func() error {
+			return client.Ping(context.Background())
+		})
+		if err == nil {
+			t.Fatal("Ping unexpectedly succeeded on write-failing connection")
+		}
+	})
 }
 
 func TestMultiClientConcurrentStressOverUnix(t *testing.T) {

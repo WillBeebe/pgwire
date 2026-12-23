@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"strings"
 	"time"
 
 	"github.com/WillBeebe/pgwire/cas"
@@ -46,6 +47,7 @@ const (
 	statusCanceled         uint8 = 7
 	statusDeadlineExceeded uint8 = 8
 	statusInternal         uint8 = 9
+	statusMalformedFrame   uint8 = 10
 )
 
 var (
@@ -163,6 +165,8 @@ func encodeErrorStatus(err error) (uint8, []byte) {
 		code = statusCanceled
 	case errors.Is(err, context.DeadlineExceeded):
 		code = statusDeadlineExceeded
+	case errors.Is(err, ErrMalformedFrame):
+		code = statusMalformedFrame
 	default:
 		code = statusInternal
 	}
@@ -197,6 +201,8 @@ func decodeStatusError(status uint8, payload []byte) error {
 		return wrapSentinel(context.Canceled, msg)
 	case statusDeadlineExceeded:
 		return wrapSentinel(context.DeadlineExceeded, msg)
+	case statusMalformedFrame:
+		return wrapSentinel(ErrMalformedFrame, msg)
 	default:
 		if msg == "" {
 			return fmt.Errorf("rpc: server internal error (status %d)", status)
@@ -209,7 +215,8 @@ func wrapSentinel(sentinel error, msg string) error {
 	if msg == "" || msg == sentinel.Error() {
 		return sentinel
 	}
-	return fmt.Errorf("%w: %s", sentinel, msg)
+	trimmed := strings.TrimPrefix(msg, sentinel.Error()+": ")
+	return fmt.Errorf("%w: %s", sentinel, trimmed)
 }
 
 func encodeGetRequest(key string) []byte {

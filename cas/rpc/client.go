@@ -3,6 +3,7 @@ package rpc
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"sync"
@@ -235,19 +236,6 @@ func (c *Client) call(ctx context.Context, op uint8, reqPayload []byte) ([]byte,
 	c.pending[reqID] = respCh
 	c.mu.Unlock()
 
-	var deadlineNs int64
-	if dl, ok := ctx.Deadline(); ok {
-		rem := time.Until(dl)
-		if rem <= 0 {
-			c.removePending(reqID)
-			return nil, context.DeadlineExceeded
-		}
-		deadlineNs = rem.Nanoseconds()
-		if deadlineNs <= 0 {
-			deadlineNs = 1
-		}
-	}
-
 	c.writeMu.Lock()
 	if err := ctx.Err(); err != nil {
 		c.writeMu.Unlock()
@@ -258,6 +246,22 @@ func (c *Client) call(ctx context.Context, op uint8, reqPayload []byte) ([]byte,
 		c.writeMu.Unlock()
 		c.removePending(reqID)
 		return nil, err
+	}
+	var deadlineNs int64
+	if dl, ok := ctx.Deadline(); ok {
+		rem := time.Until(dl)
+		if rem <= 0 {
+			c.writeMu.Unlock()
+			c.removePending(reqID)
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			return nil, context.DeadlineExceeded
+		}
+		deadlineNs = rem.Nanoseconds()
+		if deadlineNs <= 0 {
+			deadlineNs = 1
+		}
 	}
 	writeErr := writeFrame(c.conn, frameHeader{
 		Op:         op,
@@ -280,8 +284,11 @@ func (c *Client) call(ctx context.Context, op uint8, reqPayload []byte) ([]byte,
 		return resp.payload, resp.err
 	case <-ctx.Done():
 		c.removePending(reqID)
-		c.sendCancelAsync(reqID)
-		return nil, ctx.Err()
+		ctxErr := ctx.Err()
+		if deadlineNs == 0 || !errors.Is(ctxErr, context.DeadlineExceeded) {
+			c.sendCancelAsync(reqID)
+		}
+		return nil, ctxErr
 	case <-c.doneCh:
 		return nil, c.terminalErr()
 	}

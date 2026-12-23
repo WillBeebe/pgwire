@@ -281,7 +281,9 @@ func (sc *serverConn) serve() {
 		if _, exists := sc.active[hdr.RequestID]; exists {
 			sc.mu.Unlock()
 			cancel()
-			_ = sc.writeError(hdr.Op, hdr.RequestID, fmt.Errorf("rpc: duplicate request id %d", hdr.RequestID))
+			if err := sc.writeError(hdr.Op, hdr.RequestID, fmt.Errorf("rpc: duplicate request id %d", hdr.RequestID)); err != nil {
+				return
+			}
 			continue
 		}
 		sc.active[hdr.RequestID] = cancel
@@ -323,16 +325,23 @@ func (sc *serverConn) handleRequest(hdr frameHeader, payload []byte, reqCtx cont
 	}
 
 	sc.writeMu.Lock()
-	defer sc.writeMu.Unlock()
 	if sc.isClosed() {
+		sc.writeMu.Unlock()
 		return
 	}
-	_ = writeFrame(sc.conn, frameHeader{
+	err := writeFrame(sc.conn, frameHeader{
 		Op:        hdr.Op,
 		Flags:     flagResponse,
 		Status:    status,
 		RequestID: hdr.RequestID,
 	}, respPayload, sc.server.maxFrameSize)
+	if err != nil && errors.Is(err, ErrMalformedFrame) {
+		err = sc.writeErrorLocked(hdr.Op, hdr.RequestID, err)
+	}
+	sc.writeMu.Unlock()
+	if err != nil {
+		sc.forceClose()
+	}
 }
 
 func (sc *serverConn) dispatch(ctx context.Context, op uint8, payload []byte) (uint8, []byte) {
@@ -393,12 +402,16 @@ func (sc *serverConn) dispatch(ctx context.Context, op uint8, payload []byte) (u
 }
 
 func (sc *serverConn) writeError(op uint8, reqID uint64, err error) error {
-	status, payload := encodeErrorStatus(err)
 	sc.writeMu.Lock()
 	defer sc.writeMu.Unlock()
+	return sc.writeErrorLocked(op, reqID, err)
+}
+
+func (sc *serverConn) writeErrorLocked(op uint8, reqID uint64, err error) error {
 	if sc.isClosed() {
 		return ErrServerClosed
 	}
+	status, payload := encodeErrorStatus(err)
 	return writeFrame(sc.conn, frameHeader{
 		Op:        op,
 		Flags:     flagResponse,
