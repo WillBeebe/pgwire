@@ -59,6 +59,7 @@ type fakeServerConfig struct {
 	TLSConfig           *tls.Config
 	RequireEnsureSchema bool
 	TamperSCRAMFinal    bool
+	CloseOnError        bool
 	ErrorInjector       func(op, key, query string) *wire.PGError
 	DelayQuery          func(op, key string) time.Duration
 }
@@ -155,6 +156,17 @@ func (s *fakePGServer) ResetBatches() {
 	s.mu.Lock()
 	s.batches = nil
 	s.mu.Unlock()
+}
+
+func (s *fakePGServer) waitTerminates(t *testing.T, want int64, timeout time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for s.terminates.Load() < want {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for server to observe >= %d Terminate frames (got %d)", want, s.terminates.Load())
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
 }
 
 func (s *fakePGServer) acceptLoop() {
@@ -332,6 +344,14 @@ func (s *fakePGServer) serveConn(conn net.Conn, activeConn *net.Conn, connID int
 				if pgErr != nil {
 					inError = true
 					pendingOut = append(pendingOut, pgErr)
+					if s.cfg.CloseOnError ||
+						strings.EqualFold(pgErr.Severity, "FATAL") ||
+						strings.EqualFold(pgErr.SeverityUnlocalized, "FATAL") ||
+						strings.EqualFold(pgErr.Severity, "PANIC") ||
+						strings.EqualFold(pgErr.SeverityUnlocalized, "PANIC") {
+						_ = wr.WriteBackend(pendingOut...)
+						return
+					}
 				} else {
 					pendingOut = append(pendingOut, outMsgs...)
 				}
@@ -1751,9 +1771,7 @@ func TestStorePoolingCancellationCloseAndEdgeCases(t *testing.T) {
 	if err := store.EnsureSchema(context.Background()); !errors.Is(err, cas.ErrClosed) {
 		t.Fatalf("EnsureSchema after Close err = %v, want ErrClosed", err)
 	}
-	if srv.terminates.Load() == 0 {
-		t.Fatalf("expected server to observe wire Terminate frames on Close")
-	}
+	srv.waitTerminates(t, 1, 2*time.Second)
 }
 
 func TestConfigValidation(t *testing.T) {
@@ -1791,5 +1809,417 @@ func TestNoDriverPackageImport(t *testing.T) {
 				t.Fatalf("%s unexpectedly imports forbidden driver package %q", entry.Name(), path)
 			}
 		}
+	}
+}
+
+// postReadyCancelConn cancels ctx right as ReadyForQuery's payload byte is read
+// during startup handshake and waits for context.AfterFunc to call SetDeadline,
+// deterministically exercising the handshake cancellation/deadline leak race.
+type postReadyCancelConn struct {
+	net.Conn
+	cancel       context.CancelFunc
+	armed        atomic.Bool
+	triggered    atomic.Bool
+	deadlineDone chan struct{}
+	once         sync.Once
+
+	mu      sync.Mutex
+	inFrame int
+	hdr     [5]byte
+	hdrPos  int
+	curTag  byte
+}
+
+func newPostReadyCancelConn(raw net.Conn, cancel context.CancelFunc) *postReadyCancelConn {
+	c := &postReadyCancelConn{
+		Conn:         raw,
+		cancel:       cancel,
+		deadlineDone: make(chan struct{}),
+	}
+	c.armed.Store(true)
+	return c
+}
+
+func (c *postReadyCancelConn) SetDeadline(t time.Time) error {
+	err := c.Conn.SetDeadline(t)
+	if c.triggered.Load() && !t.IsZero() {
+		c.once.Do(func() { close(c.deadlineDone) })
+	}
+	return err
+}
+
+func (c *postReadyCancelConn) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	if n > 0 && c.armed.Load() {
+		hitReady := false
+		c.mu.Lock()
+		for _, b := range p[:n] {
+			if c.inFrame > 0 {
+				c.inFrame--
+				if c.inFrame == 0 && c.curTag == wire.TagReadyForQuery {
+					hitReady = true
+				}
+				continue
+			}
+			c.hdr[c.hdrPos] = b
+			c.hdrPos++
+			if c.hdrPos == 5 {
+				c.curTag = c.hdr[0]
+				frameLen := int(uint32(c.hdr[1])<<24 | uint32(c.hdr[2])<<16 | uint32(c.hdr[3])<<8 | uint32(c.hdr[4]))
+				c.inFrame = frameLen - 4
+				c.hdrPos = 0
+				if c.inFrame <= 0 && c.curTag == wire.TagReadyForQuery {
+					hitReady = true
+				}
+			}
+		}
+		c.mu.Unlock()
+		if hitReady && c.armed.Swap(false) {
+			c.triggered.Store(true)
+			c.cancel()
+			<-c.deadlineDone
+		}
+	}
+	return n, err
+}
+
+func TestHandshakeCancellationDoesNotLeakDeadline(t *testing.T) {
+	srv := startFakePGServer(t, fakeServerConfig{
+		AuthMode:            authSCRAM,
+		User:                "hs",
+		Password:            "hspw",
+		RequireEnsureSchema: false,
+	})
+
+	// 1. Canceling ctx right as ReadyForQuery is read during Open must reject
+	// the deadline-tainted connection rather than returning nil and pooling it.
+	ctx, cancel := context.WithCancel(context.Background())
+	store, err := pg.Open(ctx, pg.Config{
+		Addr:     srv.Addr(),
+		User:     "hs",
+		Password: "hspw",
+		SSLMode:  auth.SSLDisable,
+		MaxConns: 2,
+		DialContext: func(ctx context.Context, addr string) (net.Conn, error) {
+			var d net.Dialer
+			raw, err := d.DialContext(ctx, "tcp", addr)
+			if err != nil {
+				return nil, err
+			}
+			return newPostReadyCancelConn(raw, cancel), nil
+		},
+	})
+	if !errors.Is(err, context.Canceled) {
+		if store != nil {
+			_ = store.Close()
+		}
+		t.Fatalf("Open with ReadyForQuery-race cancel err = %v, want context.Canceled", err)
+	}
+
+	// 2. Same race when expanding a live pool via acquire() on a 2nd connection
+	// must also reject the tainted connection and leave the pool healthy.
+	var dialCount atomic.Int32
+	holdStarted := make(chan struct{})
+	releaseHold := make(chan struct{})
+	srvHeld := startFakePGServer(t, fakeServerConfig{
+		AuthMode: authSCRAM,
+		User:     "hs",
+		Password: "hspw",
+		DelayQuery: func(op, key string) time.Duration {
+			if key == "hold" {
+				close(holdStarted)
+				<-releaseHold
+			}
+			return 0
+		},
+	})
+
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	defer cancel2()
+	poolStore, err := pg.Open(context.Background(), pg.Config{
+		Addr:     srvHeld.Addr(),
+		User:     "hs",
+		Password: "hspw",
+		SSLMode:  auth.SSLDisable,
+		MaxConns: 2,
+		DialContext: func(ctx context.Context, addr string) (net.Conn, error) {
+			var d net.Dialer
+			raw, err := d.DialContext(ctx, "tcp", addr)
+			if err != nil {
+				return nil, err
+			}
+			if dialCount.Add(1) == 2 {
+				return newPostReadyCancelConn(raw, cancel2), nil
+			}
+			return raw, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("pool Open err = %v", err)
+	}
+	defer func() { _ = poolStore.Close() }()
+
+	if _, err := poolStore.CompareAndSwap(context.Background(), cas.CASRequest{
+		Key:   "seed",
+		Value: []byte("ok"),
+	}); err != nil {
+		t.Fatalf("seed CAS err = %v", err)
+	}
+
+	var holdWG sync.WaitGroup
+	holdWG.Add(1)
+	go func() {
+		defer holdWG.Done()
+		_, _ = poolStore.Get(context.Background(), "hold")
+	}()
+	<-holdStarted
+
+	_, err = poolStore.Get(ctx2, "seed")
+	close(releaseHold)
+	holdWG.Wait()
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("second-conn Get with ReadyForQuery-race cancel err = %v, want context.Canceled", err)
+	}
+
+	// Subsequent Background queries across multiple connections must not hit i/o timeout.
+	for range 4 {
+		got, err := poolStore.Get(context.Background(), "seed")
+		if err != nil || !bytes.Equal(got.Value, []byte("ok")) {
+			t.Fatalf("post-recovery Get(seed) = (%+v, %v)", got, err)
+		}
+	}
+}
+
+func TestFatalPGErrorNotMaskedByEOF(t *testing.T) {
+	t.Run("fatal_closes_without_ready_for_query", func(t *testing.T) {
+		var failFatal atomic.Bool
+		srv := startFakePGServer(t, fakeServerConfig{
+			AuthMode:            authSCRAM,
+			User:                "fuser",
+			Password:            "fpw",
+			RequireEnsureSchema: true,
+			ErrorInjector: func(op, key, _ string) *wire.PGError {
+				if failFatal.Swap(false) {
+					return &wire.PGError{
+						Severity: "FATAL",
+						Code:     "57P01",
+						Message:  "terminating connection due to administrator command",
+					}
+				}
+				return nil
+			},
+		})
+
+		store, err := pg.Open(context.Background(), pg.Config{
+			Addr:     srv.Addr(),
+			User:     "fuser",
+			Password: "fpw",
+			SSLMode:  auth.SSLDisable,
+			MaxConns: 1,
+		})
+		if err != nil {
+			t.Fatalf("Open err = %v", err)
+		}
+		defer func() { _ = store.Close() }()
+
+		ctx := context.Background()
+		if err := store.EnsureSchema(ctx); err != nil {
+			t.Fatalf("EnsureSchema err = %v", err)
+		}
+		if _, err := store.CompareAndSwap(ctx, cas.CASRequest{Key: "k", Value: []byte("v1")}); err != nil {
+			t.Fatalf("CAS err = %v", err)
+		}
+
+		connsBefore := srv.totalConns.Load()
+		failFatal.Store(true)
+		_, err = store.Get(ctx, "k")
+		var pgErr *wire.PGError
+		if !errors.As(err, &pgErr) || pgErr.Code != "57P01" || pgErr.Severity != "FATAL" {
+			t.Fatalf("Get on FATAL error = %v, want *wire.PGError 57P01 FATAL", err)
+		}
+
+		// Poisoned connection must be discarded so next query opens a fresh one and succeeds.
+		got, err := store.Get(ctx, "k")
+		if err != nil || !bytes.Equal(got.Value, []byte("v1")) {
+			t.Fatalf("Get after FATAL recovery = (%+v, %v)", got, err)
+		}
+		if srv.totalConns.Load() <= connsBefore {
+			t.Fatalf("expected new connection after FATAL eviction (before=%d, after=%d)", connsBefore, srv.totalConns.Load())
+		}
+	})
+
+	t.Run("error_followed_by_abrupt_eof_without_ready_for_query", func(t *testing.T) {
+		var failOnce atomic.Bool
+		srv := startFakePGServer(t, fakeServerConfig{
+			AuthMode:            authSCRAM,
+			User:                "fuser",
+			Password:            "fpw",
+			RequireEnsureSchema: true,
+			CloseOnError:        true,
+			ErrorInjector: func(op, key, _ string) *wire.PGError {
+				if failOnce.Swap(false) {
+					return &wire.PGError{
+						Severity:            "SCHWERWIEGEND",
+						SeverityUnlocalized: "ERROR",
+						Code:                "XX001",
+						Message:             "connection dropped right after error",
+					}
+				}
+				return nil
+			},
+		})
+
+		store, err := pg.Open(context.Background(), pg.Config{
+			Addr:     srv.Addr(),
+			User:     "fuser",
+			Password: "fpw",
+			SSLMode:  auth.SSLDisable,
+			MaxConns: 1,
+		})
+		if err != nil {
+			t.Fatalf("Open err = %v", err)
+		}
+		defer func() { _ = store.Close() }()
+
+		ctx := context.Background()
+		if err := store.EnsureSchema(ctx); err != nil {
+			t.Fatalf("EnsureSchema err = %v", err)
+		}
+
+		failOnce.Store(true)
+		_, err = store.CompareAndSwap(ctx, cas.CASRequest{Key: "k", Value: []byte("v")})
+		var pgErr *wire.PGError
+		if !errors.As(err, &pgErr) || pgErr.Code != "XX001" {
+			t.Fatalf("CAS err on ErrorResponse+EOF = %v, want *wire.PGError XX001", err)
+		}
+
+		// Subsequent call dials a fresh connection cleanly.
+		if _, err := store.CompareAndSwap(ctx, cas.CASRequest{Key: "k", Value: []byte("v")}); err != nil {
+			t.Fatalf("CAS recovery err = %v", err)
+		}
+	})
+}
+
+type deadlineRaceConn struct {
+	net.Conn
+	failNextRead  *atomic.Bool
+	failNextWrite *atomic.Bool
+}
+
+func (c *deadlineRaceConn) Read(p []byte) (int, error) {
+	if c.failNextRead != nil && c.failNextRead.Swap(false) {
+		return 0, &net.OpError{Op: "read", Net: "tcp", Err: os.ErrDeadlineExceeded}
+	}
+	return c.Conn.Read(p)
+}
+
+func (c *deadlineRaceConn) Write(p []byte) (int, error) {
+	if c.failNextWrite != nil && c.failNextWrite.Swap(false) {
+		return 0, &net.OpError{Op: "write", Net: "tcp", Err: os.ErrDeadlineExceeded}
+	}
+	return c.Conn.Write(p)
+}
+
+func TestDeadlineTimerRaceMapsToContextDeadlineExceeded(t *testing.T) {
+	srv := startFakePGServer(t, fakeServerConfig{
+		AuthMode: authSCRAM,
+		User:     "dluser",
+		Password: "dlpw",
+	})
+
+	// 1. Handshake timer race (Open with future deadline while Read returns os.ErrDeadlineExceeded).
+	var failHandshakeRead atomic.Bool
+	failHandshakeRead.Store(true)
+	hsCtx, hsCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer hsCancel()
+	if badStore, err := pg.Open(hsCtx, pg.Config{
+		Addr:     srv.Addr(),
+		User:     "dluser",
+		Password: "dlpw",
+		SSLMode:  auth.SSLDisable,
+		DialContext: func(ctx context.Context, addr string) (net.Conn, error) {
+			var d net.Dialer
+			raw, err := d.DialContext(ctx, "tcp", addr)
+			if err != nil {
+				return nil, err
+			}
+			return &deadlineRaceConn{Conn: raw, failNextRead: &failHandshakeRead}, nil
+		},
+	}); !errors.Is(err, context.DeadlineExceeded) {
+		if badStore != nil {
+			_ = badStore.Close()
+		}
+		t.Fatalf("Open on handshake deadline timer race err = %v, want context.DeadlineExceeded", err)
+	}
+
+	// 2. execSingleRTT read & write timer race while ctx.Err() == nil.
+	var failQueryRead atomic.Bool
+	var failQueryWrite atomic.Bool
+	store, err := pg.Open(context.Background(), pg.Config{
+		Addr:     srv.Addr(),
+		User:     "dluser",
+		Password: "dlpw",
+		SSLMode:  auth.SSLDisable,
+		MaxConns: 1,
+		DialContext: func(ctx context.Context, addr string) (net.Conn, error) {
+			var d net.Dialer
+			raw, err := d.DialContext(ctx, "tcp", addr)
+			if err != nil {
+				return nil, err
+			}
+			return &deadlineRaceConn{
+				Conn:          raw,
+				failNextRead:  &failQueryRead,
+				failNextWrite: &failQueryWrite,
+			}, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("Open err = %v", err)
+	}
+	defer func() { _ = store.Close() }()
+
+	if _, err := store.CompareAndSwap(context.Background(), cas.CASRequest{Key: "k", Value: []byte("v")}); err != nil {
+		t.Fatalf("seed CAS err = %v", err)
+	}
+
+	// Read timer race: ctx has a 5s deadline (ctx.Err() == nil), net.Conn returns os.ErrDeadlineExceeded.
+	readCtx, readCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	failQueryRead.Store(true)
+	_, err = store.Get(readCtx, "k")
+	readCancel()
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Get on read deadline timer race err = %v, want context.DeadlineExceeded", err)
+	}
+
+	// Pool evicted the poisoned connection and recovers cleanly.
+	got, err := store.Get(context.Background(), "k")
+	if err != nil || !bytes.Equal(got.Value, []byte("v")) {
+		t.Fatalf("Get recovery after read timer race = (%+v, %v)", got, err)
+	}
+
+	// Write timer race: ctx has a 5s deadline (ctx.Err() == nil), net.Conn returns os.ErrDeadlineExceeded on Write.
+	writeCtx, writeCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	failQueryWrite.Store(true)
+	_, err = store.CompareAndSwap(writeCtx, cas.CASRequest{
+		Key:             "k",
+		ExpectedVersion: 1,
+		Value:           []byte("v2"),
+	})
+	writeCancel()
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("CAS on write deadline timer race err = %v, want context.DeadlineExceeded", err)
+	}
+
+	// Without a context deadline, os.ErrDeadlineExceeded must NOT be rewritten to context.DeadlineExceeded.
+	failQueryRead.Store(true)
+	_, err = store.Get(context.Background(), "k")
+	if !errors.Is(err, os.ErrDeadlineExceeded) || errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Get without ctx deadline err = %v, want os.ErrDeadlineExceeded (not context.DeadlineExceeded)", err)
+	}
+
+	got, err = store.Get(context.Background(), "k")
+	if err != nil || !bytes.Equal(got.Value, []byte("v")) {
+		t.Fatalf("final Get recovery = (%+v, %v)", got, err)
 	}
 }

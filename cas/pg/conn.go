@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -251,6 +253,8 @@ func terminateAndCloseConn(c *pgConn) error {
 }
 
 func (p *connPool) dialAndHandshake(ctx context.Context) (*pgConn, error) {
+	_, hasDL := ctx.Deadline()
+
 	var rawConn net.Conn
 	var err error
 	if p.cfg.DialContext != nil {
@@ -260,12 +264,18 @@ func (p *connPool) dialAndHandshake(ctx context.Context) (*pgConn, error) {
 		rawConn, err = d.DialContext(ctx, "tcp", p.cfg.Addr)
 	}
 	if err != nil {
+		if ctxErr, ok := mapContextErr(ctx, hasDL, err); ok {
+			return nil, ctxErr
+		}
 		return nil, fmt.Errorf("pg: dial %q: %w", p.cfg.Addr, err)
 	}
 
 	conn, err := auth.NegotiateTLS(ctx, rawConn, p.cfg.SSLMode, p.cfg.TLSConfig)
 	if err != nil {
 		_ = rawConn.Close()
+		if ctxErr, ok := mapContextErr(ctx, hasDL, err); ok {
+			return nil, ctxErr
+		}
 		return nil, err
 	}
 
@@ -294,10 +304,16 @@ func (p *connPool) dialAndHandshake(ctx context.Context) (*pgConn, error) {
 	return c, nil
 }
 
-func (p *connPool) handshake(ctx context.Context, c *pgConn) error {
+func (p *connPool) handshake(ctx context.Context, c *pgConn) (retErr error) {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	dl, hasDL := ctx.Deadline()
 	if hasDL {
 		if err := c.netConn.SetDeadline(dl); err != nil {
+			if ctxErr, ok := mapContextErr(ctx, hasDL, err); ok {
+				return ctxErr
+			}
 			return err
 		}
 	}
@@ -305,8 +321,21 @@ func (p *connPool) handshake(ctx context.Context, c *pgConn) error {
 		_ = c.netConn.SetDeadline(time.Now())
 	})
 	defer func() {
-		if stopCancel() && hasDL && ctx.Err() == nil {
-			_ = c.netConn.SetDeadline(time.Time{})
+		stopped := stopCancel()
+		if !stopped || ctx.Err() != nil {
+			if retErr == nil {
+				if err := ctx.Err(); err != nil {
+					retErr = err
+				} else {
+					retErr = context.Canceled
+				}
+			}
+			return
+		}
+		if hasDL && retErr == nil {
+			if err := c.netConn.SetDeadline(time.Time{}); err != nil {
+				retErr = err
+			}
 		}
 	}()
 
@@ -335,8 +364,8 @@ func (p *connPool) handshake(ctx context.Context, c *pgConn) error {
 		Parameters:      params,
 	}
 	if err := c.wr.WriteFrontend(startup); err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
+		if ctxErr, ok := mapContextErr(ctx, hasDL, err); ok {
+			return ctxErr
 		}
 		return fmt.Errorf("pg: send StartupMessage: %w", err)
 	}
@@ -349,8 +378,8 @@ func (p *connPool) handshake(ctx context.Context, c *pgConn) error {
 	for {
 		msg, err := c.rd.ReadBackend()
 		if err != nil {
-			if ctx.Err() != nil {
-				return ctx.Err()
+			if ctxErr, ok := mapContextErr(ctx, hasDL, err); ok {
+				return ctxErr
 			}
 			return fmt.Errorf("pg: startup read: %w", err)
 		}
@@ -364,8 +393,8 @@ func (p *connPool) handshake(ctx context.Context, c *pgConn) error {
 
 		case *wire.AuthenticationCleartextPassword:
 			if err := c.wr.WriteFrontend(&wire.PasswordMessage{Password: p.cfg.Password}); err != nil {
-				if ctx.Err() != nil {
-					return ctx.Err()
+				if ctxErr, ok := mapContextErr(ctx, hasDL, err); ok {
+					return ctxErr
 				}
 				return fmt.Errorf("pg: send cleartext password: %w", err)
 			}
@@ -373,8 +402,8 @@ func (p *connPool) handshake(ctx context.Context, c *pgConn) error {
 		case *wire.AuthenticationMD5Password:
 			pw := auth.MD5Password(user, p.cfg.Password, m.Salt)
 			if err := c.wr.WriteFrontend(&wire.PasswordMessage{Password: pw}); err != nil {
-				if ctx.Err() != nil {
-					return ctx.Err()
+				if ctxErr, ok := mapContextErr(ctx, hasDL, err); ok {
+					return ctxErr
 				}
 				return fmt.Errorf("pg: send MD5 password: %w", err)
 			}
@@ -397,8 +426,8 @@ func (p *connPool) handshake(ctx context.Context, c *pgConn) error {
 				Mechanism: auth.MechanismSCRAMSHA256,
 				Data:      []byte(clientFirst),
 			}); err != nil {
-				if ctx.Err() != nil {
-					return ctx.Err()
+				if ctxErr, ok := mapContextErr(ctx, hasDL, err); ok {
+					return ctxErr
 				}
 				return fmt.Errorf("pg: send SASLInitialResponse: %w", err)
 			}
@@ -412,8 +441,8 @@ func (p *connPool) handshake(ctx context.Context, c *pgConn) error {
 				return fmt.Errorf("pg: SCRAM step: %w", err)
 			}
 			if err := c.wr.WriteFrontend(&wire.SASLResponse{Data: []byte(clientFinal)}); err != nil {
-				if ctx.Err() != nil {
-					return ctx.Err()
+				if ctxErr, ok := mapContextErr(ctx, hasDL, err); ok {
+					return ctxErr
 				}
 				return fmt.Errorf("pg: send SASLResponse: %w", err)
 			}
@@ -474,11 +503,18 @@ func (p *connPool) execSingleRTT(
 	if err != nil {
 		return extendedResult{}, err
 	}
+	if err := ctx.Err(); err != nil {
+		p.release(c, false)
+		return extendedResult{}, err
+	}
 
 	dl, hasDL := ctx.Deadline()
 	if hasDL {
 		if err := c.netConn.SetDeadline(dl); err != nil {
 			p.release(c, true)
+			if ctxErr, ok := mapContextErr(ctx, hasDL, err); ok {
+				return extendedResult{}, ctxErr
+			}
 			return extendedResult{}, err
 		}
 	}
@@ -509,8 +545,8 @@ func (p *connPool) execSingleRTT(
 	if writeErr != nil {
 		_ = stopCancel()
 		p.release(c, true)
-		if ctx.Err() != nil {
-			return extendedResult{}, ctx.Err()
+		if ctxErr, ok := mapContextErr(ctx, hasDL, writeErr); ok {
+			return extendedResult{}, ctxErr
 		}
 		return extendedResult{}, fmt.Errorf("pg: write pipeline: %w", writeErr)
 	}
@@ -548,6 +584,10 @@ func (p *connPool) execSingleRTT(
 			if pgErr == nil {
 				pgErr = m
 			}
+			if isFatalPGError(m) {
+				poisoned = true
+				goto done
+			}
 
 		case *wire.NoticeResponse, *wire.NotificationResponse:
 			// Non-fatal asynchronous messages.
@@ -582,19 +622,39 @@ done:
 
 	p.release(c, poisoned)
 
+	if pgErr != nil {
+		return extendedResult{}, pgErr
+	}
 	if readErr != nil {
-		if ctx.Err() != nil {
-			return extendedResult{}, ctx.Err()
+		if ctxErr, ok := mapContextErr(ctx, hasDL, readErr); ok {
+			return extendedResult{}, ctxErr
 		}
 		if errors.Is(readErr, io.EOF) {
 			return extendedResult{}, fmt.Errorf("pg: unexpected EOF: %w", readErr)
 		}
 		return extendedResult{}, readErr
 	}
-	if pgErr != nil {
-		return extendedResult{}, pgErr
-	}
 	return res, nil
+}
+
+func mapContextErr(ctx context.Context, hasDL bool, err error) (error, bool) {
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return ctxErr, true
+	}
+	if hasDL && errors.Is(err, os.ErrDeadlineExceeded) {
+		return context.DeadlineExceeded, true
+	}
+	return err, false
+}
+
+func isFatalPGError(e *wire.PGError) bool {
+	if e == nil {
+		return false
+	}
+	return strings.EqualFold(e.Severity, "FATAL") ||
+		strings.EqualFold(e.SeverityUnlocalized, "FATAL") ||
+		strings.EqualFold(e.Severity, "PANIC") ||
+		strings.EqualFold(e.SeverityUnlocalized, "PANIC")
 }
 
 func supportsMechanism(mechs []string, target string) bool {
