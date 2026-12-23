@@ -10,7 +10,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/WillBeebe/pgwire/auth"
 )
@@ -71,7 +70,7 @@ func ParseDSN(dsn string) (*Config, error) {
 		StartupParams: make(map[string]string),
 	}
 
-	trimmed := strings.TrimSpace(dsn)
+	trimmed := strings.Trim(dsn, " \t\n\r\v\f")
 	if trimmed == "" {
 		return cfg, nil
 	}
@@ -142,11 +141,15 @@ func parseURLDSN(dsn string, cfg *Config) error {
 	return nil
 }
 
+func isASCIIWhitespace(b byte) bool {
+	return b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == '\v' || b == '\f'
+}
+
 func parseKeyValueDSN(dsn string, cfg *Config) error {
 	i := 0
 	n := len(dsn)
 	for i < n {
-		for i < n && unicode.IsSpace(rune(dsn[i])) {
+		for i < n && isASCIIWhitespace(dsn[i]) {
 			i++
 		}
 		if i >= n {
@@ -154,7 +157,7 @@ func parseKeyValueDSN(dsn string, cfg *Config) error {
 		}
 
 		keyStart := i
-		for i < n && dsn[i] != '=' && !unicode.IsSpace(rune(dsn[i])) {
+		for i < n && dsn[i] != '=' && !isASCIIWhitespace(dsn[i]) {
 			i++
 		}
 		key := dsn[keyStart:i]
@@ -162,7 +165,7 @@ func parseKeyValueDSN(dsn string, cfg *Config) error {
 			return fmt.Errorf("%w: empty keyword near offset %d", ErrInvalidDSN, i)
 		}
 
-		for i < n && unicode.IsSpace(rune(dsn[i])) {
+		for i < n && isASCIIWhitespace(dsn[i]) {
 			i++
 		}
 		if i >= n || dsn[i] != '=' {
@@ -170,7 +173,7 @@ func parseKeyValueDSN(dsn string, cfg *Config) error {
 		}
 		i++ // consume '='
 
-		for i < n && unicode.IsSpace(rune(dsn[i])) {
+		for i < n && isASCIIWhitespace(dsn[i]) {
 			i++
 		}
 
@@ -223,7 +226,7 @@ func parseKeyValueToken(dsn string, start int, key string) (string, int, error) 
 
 	i := start
 	var b strings.Builder
-	for i < n && !unicode.IsSpace(rune(dsn[i])) {
+	for i < n && !isASCIIWhitespace(dsn[i]) {
 		if dsn[i] == '\\' {
 			if i+1 >= n {
 				return "", 0, fmt.Errorf("%w: trailing backslash in value for %q", ErrInvalidDSN, key)
@@ -357,7 +360,39 @@ func buildTLSConfig(cfg *Config) (*tls.Config, error) {
 		tlsCfg.ServerName = cfg.Host
 	}
 
+	// Under prefer/require with RootCAs configured (via sslrootcert or WithTLSConfig)
+	// and neither ServerName nor VerifyConnection set, auth.NegotiateTLS would see
+	// hasCallerVerification==true and leave InsecureSkipVerify=false with ServerName=="",
+	// failing crypto/tls. Verify the CA chain without hostname matching, matching
+	// SSLVerifyCA and libpq semantics.
+	if (cfg.SSLMode == "" || cfg.SSLMode == auth.SSLPrefer || cfg.SSLMode == auth.SSLRequire) &&
+		tlsCfg.RootCAs != nil && tlsCfg.ServerName == "" && tlsCfg.VerifyConnection == nil {
+		roots := tlsCfg.RootCAs
+		tlsCfg.InsecureSkipVerify = true
+		tlsCfg.VerifyConnection = func(cs tls.ConnectionState) error {
+			return verifyCACertChain(cs, roots)
+		}
+	}
+
 	return tlsCfg, nil
+}
+
+func verifyCACertChain(cs tls.ConnectionState, roots *x509.CertPool) error {
+	if len(cs.PeerCertificates) == 0 {
+		return errors.New("pgwire: server presented no TLS certificates")
+	}
+	intermediates := x509.NewCertPool()
+	for _, cert := range cs.PeerCertificates[1:] {
+		intermediates.AddCert(cert)
+	}
+	opts := x509.VerifyOptions{
+		Roots:         roots,
+		Intermediates: intermediates,
+	}
+	if _, err := cs.PeerCertificates[0].Verify(opts); err != nil {
+		return err
+	}
+	return nil
 }
 
 func isUnixSocketHost(host string) bool {

@@ -96,6 +96,42 @@ func TestParseDSN(t *testing.T) {
 		}
 	})
 
+	t.Run("key_value_utf8_continuation_bytes_0x85_0xA0", func(t *testing.T) {
+		t.Parallel()
+		// 'Å' encodes as 0xC3 0x85 (U+0085 byte) and 'à' as 0xC3 0xA0 (U+00A0 byte).
+		cfg, err := ParseDSN("host=localhost user=Åke")
+		if err != nil {
+			t.Fatalf("ParseDSN(Åke) error: %v", err)
+		}
+		if cfg.User != "Åke" {
+			t.Fatalf("User = %q, want %q", cfg.User, "Åke")
+		}
+
+		cfg, err = ParseDSN("host=localhost dbname=café_à")
+		if err != nil {
+			t.Fatalf("ParseDSN(café_à) error: %v", err)
+		}
+		if cfg.Database != "café_à" {
+			t.Fatalf("Database = %q, want %q", cfg.Database, "café_à")
+		}
+
+		cfg, err = ParseDSN("host=localhost\tuser=Åke\ndbname=café_à\vpassword=p\u00a0ss\fport=5433\rapplication_name='Åke café_à'")
+		if err != nil {
+			t.Fatalf("ParseDSN(multi-whitespace UTF-8) error: %v", err)
+		}
+		if cfg.User != "Åke" || cfg.Database != "café_à" || cfg.Password != "p\u00a0ss" || cfg.Port != "5433" || cfg.StartupParams["application_name"] != "Åke café_à" {
+			t.Fatalf("unexpected UTF-8 config: %+v", cfg)
+		}
+
+		cfg, err = ParseDSN("host=localhost user=foo\u00a0")
+		if err != nil {
+			t.Fatalf("ParseDSN(trailing NBSP) error: %v", err)
+		}
+		if cfg.User != "foo\u00a0" {
+			t.Fatalf("User = %q, want %q", cfg.User, "foo\u00a0")
+		}
+	})
+
 	t.Run("empty_defaults", func(t *testing.T) {
 		t.Parallel()
 		cfg, err := ParseDSN("")
@@ -1349,6 +1385,187 @@ func TestAuthAndTLSHandshakes(t *testing.T) {
 			t.Fatalf("PingContext: %v", err)
 		}
 	})
+
+	t.Run("sslmode_require_and_prefer_with_sslrootcert_without_sslservername", func(t *testing.T) {
+		t.Parallel()
+
+		// Build a CA and server cert whose only SAN is DNS "db.only.internal" (no 127.0.0.1 IP SAN),
+		// proving sslmode=require/prefer + sslrootcert verifies the CA chain without hostname matching.
+		makeCA := func(cn string) (*x509.Certificate, *ecdsa.PrivateKey, []byte, *x509.CertPool) {
+			key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+			if err != nil {
+				t.Fatalf("GenerateKey CA: %v", err)
+			}
+			tmpl := &x509.Certificate{
+				SerialNumber:          big.NewInt(1),
+				Subject:               pkix.Name{CommonName: cn},
+				NotBefore:             time.Now().Add(-time.Hour),
+				NotAfter:              time.Now().Add(24 * time.Hour),
+				KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
+				BasicConstraintsValid: true,
+				IsCA:                  true,
+			}
+			der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+			if err != nil {
+				t.Fatalf("CreateCertificate CA: %v", err)
+			}
+			cert, err := x509.ParseCertificate(der)
+			if err != nil {
+				t.Fatalf("ParseCertificate CA: %v", err)
+			}
+			pemBytes := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+			pool := x509.NewCertPool()
+			pool.AddCert(cert)
+			return cert, key, pemBytes, pool
+		}
+		makeDNSOnlyLeaf := func(caCert *x509.Certificate, caKey *ecdsa.PrivateKey, dnsName string) tls.Certificate {
+			key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+			if err != nil {
+				t.Fatalf("GenerateKey leaf: %v", err)
+			}
+			tmpl := &x509.Certificate{
+				SerialNumber: big.NewInt(2),
+				Subject:      pkix.Name{CommonName: dnsName},
+				NotBefore:    time.Now().Add(-time.Hour),
+				NotAfter:     time.Now().Add(24 * time.Hour),
+				KeyUsage:     x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
+				ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+				DNSNames:     []string{dnsName},
+			}
+			der, err := x509.CreateCertificate(rand.Reader, tmpl, caCert, &key.PublicKey, caKey)
+			if err != nil {
+				t.Fatalf("CreateCertificate leaf: %v", err)
+			}
+			return tls.Certificate{
+				Certificate: [][]byte{der, caCert.Raw},
+				PrivateKey:  key,
+			}
+		}
+
+		caCert, caKey, caPEM, caPool := makeCA("pgwire-ca-only")
+		badCA, badKey, _, _ := makeCA("pgwire-untrusted-ca-only")
+		trustedCert := makeDNSOnlyLeaf(caCert, caKey, "db.only.internal")
+		untrustedCert := makeDNSOnlyLeaf(badCA, badKey, "db.only.internal")
+
+		caFile := filepath.Join(t.TempDir(), "ca_only.pem")
+		if err := os.WriteFile(caFile, caPEM, 0o600); err != nil {
+			t.Fatalf("write ca_only.pem: %v", err)
+		}
+
+		trustedSrv := startMockPGServer(t, mockPGConfig{
+			authMode:  wire.AuthSASL,
+			user:      "Åke",
+			password:  "café_à",
+			tlsConfig: &tls.Config{Certificates: []tls.Certificate{trustedCert}},
+		})
+		untrustedSrv := startMockPGServer(t, mockPGConfig{
+			authMode:  wire.AuthSASL,
+			user:      "Åke",
+			password:  "café_à",
+			tlsConfig: &tls.Config{Certificates: []tls.Certificate{untrustedCert}},
+		})
+		plainSrv := startMockPGServer(t, mockPGConfig{
+			authMode: wire.AuthSASL,
+			user:     "Åke",
+			password: "café_à",
+		})
+
+		for _, mode := range []string{"require", "prefer"} {
+			// Trusted CA without sslservername succeeds (CA-chain check without hostname match).
+			dsn := fmt.Sprintf("host=%s port=%s user=Åke password=café_à dbname=café_à sslmode=%s sslrootcert=%s",
+				trustedSrv.host, trustedSrv.port, mode, caFile)
+			db, err := sql.Open(DriverName, dsn)
+			if err != nil {
+				t.Fatalf("sql.Open(%s trusted): %v", mode, err)
+			}
+			var one int64
+			err = db.QueryRowContext(context.Background(), "SELECT 1").Scan(&one)
+			_ = db.Close()
+			if err != nil || one != 1 {
+				t.Fatalf("sslmode=%s + sslrootcert trusted got (%d, %v), want (1, nil)", mode, one, err)
+			}
+
+			// Untrusted CA must fail verification.
+			badDSN := fmt.Sprintf("host=%s port=%s user=Åke password=café_à sslmode=%s sslrootcert=%s",
+				untrustedSrv.host, untrustedSrv.port, mode, caFile)
+			badDB, err := sql.Open(DriverName, badDSN)
+			if err != nil {
+				t.Fatalf("sql.Open(%s untrusted): %v", mode, err)
+			}
+			err = badDB.PingContext(context.Background())
+			_ = badDB.Close()
+			if err == nil {
+				t.Fatalf("sslmode=%s + sslrootcert expected untrusted cert error, got nil", mode)
+			}
+		}
+
+		// sslmode=prefer + sslrootcert falls back to plaintext when server rejects SSL ('N').
+		preferPlainDSN := fmt.Sprintf("host=%s port=%s user=Åke password=café_à sslmode=prefer sslrootcert=%s",
+			plainSrv.host, plainSrv.port, caFile)
+		preferPlainDB, err := sql.Open(DriverName, preferPlainDSN)
+		if err != nil {
+			t.Fatalf("sql.Open(prefer plaintext): %v", err)
+		}
+		if err := preferPlainDB.PingContext(context.Background()); err != nil {
+			_ = preferPlainDB.Close()
+			t.Fatalf("sslmode=prefer + sslrootcert plaintext fallback failed: %v", err)
+		}
+		_ = preferPlainDB.Close()
+
+		// sslmode=require + sslrootcert + sslservername verifies both CA and hostname.
+		matchDSN := fmt.Sprintf("postgres://%%C3%%85ke:caf%%C3%%A9_%%C3%%A0@%s/db?sslmode=require&sslrootcert=%s&sslservername=db.only.internal",
+			trustedSrv.addr, caFile)
+		matchDB, err := sql.Open(DriverName, matchDSN)
+		if err != nil {
+			t.Fatalf("sql.Open(require + matching sslservername): %v", err)
+		}
+		if err := matchDB.PingContext(context.Background()); err != nil {
+			_ = matchDB.Close()
+			t.Fatalf("sslmode=require + matching sslservername failed: %v", err)
+		}
+		_ = matchDB.Close()
+
+		mismatchDSN := fmt.Sprintf("postgres://%%C3%%85ke:caf%%C3%%A9_%%C3%%A0@%s/db?sslmode=require&sslrootcert=%s&sslservername=wrong.internal",
+			trustedSrv.addr, caFile)
+		mismatchDB, err := sql.Open(DriverName, mismatchDSN)
+		if err != nil {
+			t.Fatalf("sql.Open(require + mismatch sslservername): %v", err)
+		}
+		if err := mismatchDB.PingContext(context.Background()); err == nil {
+			_ = mismatchDB.Close()
+			t.Fatalf("sslmode=require + mismatched sslservername expected error, got nil")
+		}
+		_ = mismatchDB.Close()
+
+		// WithTLSConfig(&tls.Config{RootCAs: caPool}) under sslmode=require also works without ServerName.
+		conn, err := NewConnector(
+			fmt.Sprintf("postgres://%%C3%%85ke:caf%%C3%%A9_%%C3%%A0@%s/db?sslmode=require", trustedSrv.addr),
+			WithTLSConfig(&tls.Config{RootCAs: caPool}),
+		)
+		if err != nil {
+			t.Fatalf("NewConnector(require + RootCAs): %v", err)
+		}
+		customDB := sql.OpenDB(conn)
+		if err := customDB.PingContext(context.Background()); err != nil {
+			_ = customDB.Close()
+			t.Fatalf("NewConnector(require + RootCAs) Ping failed: %v", err)
+		}
+		_ = customDB.Close()
+
+		badConn, err := NewConnector(
+			fmt.Sprintf("postgres://%%C3%%85ke:caf%%C3%%A9_%%C3%%A0@%s/db?sslmode=require", untrustedSrv.addr),
+			WithTLSConfig(&tls.Config{RootCAs: caPool}),
+		)
+		if err != nil {
+			t.Fatalf("NewConnector(require + RootCAs untrusted): %v", err)
+		}
+		badCustomDB := sql.OpenDB(badConn)
+		if err := badCustomDB.PingContext(context.Background()); err == nil {
+			_ = badCustomDB.Close()
+			t.Fatalf("NewConnector(require + RootCAs) expected error for untrusted cert, got nil")
+		}
+		_ = badCustomDB.Close()
+	})
 }
 
 func TestSimpleAndExtendedQueryTypesAndMetadata(t *testing.T) {
@@ -1991,4 +2208,117 @@ func TestDriverDirectInterfacesAndValuers(t *testing.T) {
 	if err := c.Ping(context.Background()); !errors.Is(err, driver.ErrBadConn) {
 		t.Fatalf("Ping after Close = %v, want ErrBadConn", err)
 	}
+}
+
+func TestTxFinishWithInQueryOpenRows(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	for _, op := range []string{"rollback", "commit"} {
+		op := op
+		t.Run("direct_driver_"+op+"_while_rows_open", func(t *testing.T) {
+			t.Parallel()
+			srv := startMockPGServer(t, mockPGConfig{authMode: wire.AuthOK})
+			dsn := fmt.Sprintf("postgres://postgres@%s/db?sslmode=disable", srv.addr)
+
+			rawConn, err := (&Driver{}).Open(dsn)
+			if err != nil {
+				t.Fatalf("Driver.Open: %v", err)
+			}
+			defer func() { _ = rawConn.Close() }()
+			c := rawConn.(*conn)
+
+			tx, err := c.BeginTx(ctx, driver.TxOptions{})
+			if err != nil {
+				t.Fatalf("BeginTx: %v", err)
+			}
+
+			rows, err := c.QueryContext(ctx, "SELECT MANY_ROWS", nil)
+			if err != nil {
+				t.Fatalf("QueryContext: %v", err)
+			}
+			dest := make([]driver.Value, 1)
+			if err := rows.Next(dest); err != nil {
+				t.Fatalf("rows.Next: %v", err)
+			}
+			if !c.inQuery.Load() {
+				t.Fatalf("expected c.inQuery == true before rows.Close")
+			}
+			beforeSimple := srv.simpleCount.Load()
+
+			if op == "rollback" {
+				err = tx.Rollback()
+			} else {
+				err = tx.Commit()
+			}
+			if !errors.Is(err, driver.ErrBadConn) {
+				t.Fatalf("tx.%s while inQuery err = %v, want driver.ErrBadConn", op, err)
+			}
+			if c.IsValid() || !c.isBroken() {
+				t.Fatalf("expected broken invalid conn after tx.%s during open rows", op)
+			}
+			if gotSimple := srv.simpleCount.Load(); gotSimple != beforeSimple {
+				t.Fatalf("server simpleCount = %d, want %d (must not write %s while rows unread)", gotSimple, beforeSimple, op)
+			}
+			if err := rows.Close(); err != nil {
+				t.Fatalf("rows.Close after bad tx finish: %v", err)
+			}
+			if c.inQuery.Load() {
+				t.Fatalf("expected inQuery cleared after rows.Close")
+			}
+		})
+	}
+
+	t.Run("sql_tx_cancel_racing_rows_close_recovers_cleanly", func(t *testing.T) {
+		t.Parallel()
+		srv := startMockPGServer(t, mockPGConfig{authMode: wire.AuthOK})
+		db, err := sql.Open(DriverName, fmt.Sprintf("postgres://postgres@%s/db?sslmode=disable", srv.addr))
+		if err != nil {
+			t.Fatalf("sql.Open: %v", err)
+		}
+		db.SetMaxOpenConns(1)
+		defer func() { _ = db.Close() }()
+
+		for i := 0; i < 10; i++ {
+			txCtx, cancel := context.WithCancel(ctx)
+			tx, err := db.BeginTx(txCtx, nil)
+			if err != nil {
+				cancel()
+				t.Fatalf("iter %d BeginTx: %v", i, err)
+			}
+			rows, err := tx.QueryContext(ctx, "SELECT MANY_ROWS")
+			if err != nil {
+				cancel()
+				_ = tx.Rollback()
+				t.Fatalf("iter %d QueryContext: %v", i, err)
+			}
+			var n int32
+			if rows.Next() {
+				if err := rows.Scan(&n); err != nil {
+					cancel()
+					_ = rows.Close()
+					_ = tx.Rollback()
+					t.Fatalf("iter %d Scan: %v", i, err)
+				}
+			}
+
+			var wg sync.WaitGroup
+			wg.Add(2)
+			go func() {
+				defer wg.Done()
+				cancel()
+			}()
+			go func() {
+				defer wg.Done()
+				_ = rows.Close()
+			}()
+			wg.Wait()
+			_ = tx.Rollback()
+
+			var one int32
+			if err := db.QueryRowContext(ctx, "SELECT 1").Scan(&one); err != nil || one != 1 {
+				t.Fatalf("iter %d follow-up SELECT 1 = (%d, %v), want (1, nil)", i, one, err)
+			}
+		}
+	})
 }

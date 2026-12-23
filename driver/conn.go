@@ -774,6 +774,10 @@ func (tx *pgTx) finish(stmt string) error {
 	if tx.conn.isBroken() {
 		return driver.ErrBadConn
 	}
+	if tx.conn.inQuery.Load() {
+		tx.conn.markBad()
+		return driver.ErrBadConn
+	}
 	_, err := tx.conn.execSimple(context.Background(), stmt)
 	return err
 }
