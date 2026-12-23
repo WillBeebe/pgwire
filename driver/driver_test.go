@@ -2322,3 +2322,264 @@ func TestTxFinishWithInQueryOpenRows(t *testing.T) {
 		}
 	})
 }
+
+type mockDeadlineRaceConn struct {
+	net.Conn
+	failNextRead atomic.Bool
+	clearErr     atomic.Bool
+	closed       atomic.Bool
+}
+
+func (m *mockDeadlineRaceConn) Read(b []byte) (int, error) {
+	if m.failNextRead.Swap(false) {
+		return 0, &net.OpError{Op: "read", Net: "tcp", Err: os.ErrDeadlineExceeded}
+	}
+	return m.Conn.Read(b)
+}
+
+func (m *mockDeadlineRaceConn) SetDeadline(t time.Time) error {
+	if t.IsZero() && m.clearErr.Load() {
+		return errors.New("mock clear deadline failure")
+	}
+	return m.Conn.SetDeadline(t)
+}
+
+func (m *mockDeadlineRaceConn) Close() error {
+	m.closed.Store(true)
+	return m.Conn.Close()
+}
+
+func newPipeDriverConn(t *testing.T) (*conn, *wire.Reader, *wire.Writer, *mockDeadlineRaceConn, func()) {
+	t.Helper()
+	cliRaw, srvRaw := net.Pipe()
+	wrapped := &mockDeadlineRaceConn{Conn: cliRaw}
+	cfg, err := ParseDSN("postgres://postgres@localhost:5432/db?sslmode=disable")
+	if err != nil {
+		t.Fatalf("ParseDSN: %v", err)
+	}
+	c := &conn{
+		netConn: wrapped,
+		reader:  wire.NewReader(wrapped),
+		writer:  wire.NewWriter(wrapped),
+		cfg:     cfg,
+		params:  make(map[string]string),
+	}
+	cleanup := func() {
+		_ = cliRaw.Close()
+		_ = srvRaw.Close()
+	}
+	return c, wire.NewReader(srvRaw), wire.NewWriter(srvRaw), wrapped, cleanup
+}
+
+func TestRowsDeadlineAndCloseFatalPGError(t *testing.T) {
+	t.Parallel()
+
+	t.Run("rows_deadline_race_next_and_skip_and_advance_and_close", func(t *testing.T) {
+		t.Parallel()
+		// Exercise Next, skipCurrentResultSet (NextResultSet), advanceAfterResultSet, and Close
+		// when net.Conn surfaces os.ErrDeadlineExceeded before ctx.Err() flips non-nil.
+		cases := []string{"next", "skip_rs", "advance_rs", "close"}
+		for _, mode := range cases {
+			t.Run(mode, func(t *testing.T) {
+				t.Parallel()
+				c, srvR, srvW, wrapped, cleanup := newPipeDriverConn(t)
+				defer cleanup()
+
+				srvDone := make(chan struct{})
+				go func() {
+					defer close(srvDone)
+					msg, err := srvR.ReadFrontend()
+					if err != nil {
+						return
+					}
+					if _, ok := msg.(*wire.Query); !ok {
+						return
+					}
+					_ = srvW.WriteBackend(&wire.RowDescription{
+						Fields: []wire.FieldDescription{{Name: "n", TypeOID: uint32(oids.Int4), Format: wire.FormatText}},
+					})
+					if mode == "advance_rs" {
+						_ = srvW.WriteBackend(&wire.CommandComplete{CommandTag: "SELECT 0"})
+					}
+					wrapped.failNextRead.Store(true)
+				}()
+
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				rows, err := c.QueryContext(ctx, "SELECT 1", nil)
+				if err != nil {
+					t.Fatalf("QueryContext: %v", err)
+				}
+				pgR := rows.(*pgRows)
+
+				switch mode {
+				case "next":
+					dest := make([]driver.Value, 1)
+					err = pgR.Next(dest)
+				case "skip_rs":
+					err = pgR.NextResultSet()
+				case "advance_rs":
+					dest := make([]driver.Value, 1)
+					err = pgR.Next(dest)
+				case "close":
+					err = pgR.Close()
+				}
+				if !errors.Is(err, context.DeadlineExceeded) {
+					t.Fatalf("%s err = %v, want context.DeadlineExceeded", mode, err)
+				}
+				if !c.isBroken() {
+					t.Fatalf("%s expected conn marked bad", mode)
+				}
+				<-srvDone
+			})
+		}
+	})
+}
+
+func TestRowsClosePreservesPGErrorAndStartupCancel(t *testing.T) {
+	t.Parallel()
+
+	for _, severity := range []string{"FATAL", "ERROR"} {
+		t.Run("rows_close_pgerror_without_ready_"+severity, func(t *testing.T) {
+			t.Parallel()
+			cliRaw, srvRaw := net.Pipe()
+			defer func() {
+				_ = cliRaw.Close()
+				_ = srvRaw.Close()
+			}()
+			cfg, err := ParseDSN("postgres://postgres@localhost:5432/db?sslmode=disable")
+			if err != nil {
+				t.Fatalf("ParseDSN: %v", err)
+			}
+			c := &conn{
+				netConn: cliRaw,
+				reader:  wire.NewReader(cliRaw),
+				writer:  wire.NewWriter(cliRaw),
+				cfg:     cfg,
+				params:  make(map[string]string),
+			}
+			srvR := wire.NewReader(srvRaw)
+			srvW := wire.NewWriter(srvRaw)
+
+			srvDone := make(chan struct{})
+			go func() {
+				defer close(srvDone)
+				if _, err := srvR.ReadFrontend(); err != nil {
+					return
+				}
+				_ = srvW.WriteBackend(
+					&wire.RowDescription{
+						Fields: []wire.FieldDescription{{Name: "n", TypeOID: uint32(oids.Int4), Format: wire.FormatText}},
+					},
+					&wire.DataRow{Values: [][]byte{[]byte("42")}},
+				)
+				// Wait briefly until client reads first row, then send PGError and close without ReadyForQuery.
+				time.Sleep(15 * time.Millisecond)
+				_ = srvW.WriteBackend(&wire.PGError{
+					Severity: severity,
+					Code:     "57P01",
+					Message:  "admin shutdown",
+				})
+				_ = srvRaw.Close()
+			}()
+
+			rows, err := c.QueryContext(context.Background(), "SELECT 1", nil)
+			if err != nil {
+				t.Fatalf("QueryContext: %v", err)
+			}
+			dest := make([]driver.Value, 1)
+			if err := rows.Next(dest); err != nil {
+				t.Fatalf("rows.Next: %v", err)
+			}
+			closeErr := rows.Close()
+			var pgErr *wire.PGError
+			if !errors.As(closeErr, &pgErr) || pgErr.Code != "57P01" {
+				t.Fatalf("rows.Close() err = %v, want *wire.PGError(57P01)", closeErr)
+			}
+			if !c.isBroken() {
+				t.Fatalf("expected broken conn after %s PGError without ReadyForQuery", severity)
+			}
+			<-srvDone
+		})
+	}
+
+	t.Run("ctx_guard_end_marks_bad_on_clear_error_and_cancel", func(t *testing.T) {
+		t.Parallel()
+		c1, _, _, w1, cleanup1 := newPipeDriverConn(t)
+		defer cleanup1()
+		w1.clearErr.Store(true)
+
+		g1, err := c1.beginCtxIO(context.Background())
+		if err != nil {
+			t.Fatalf("beginCtxIO: %v", err)
+		}
+		g1.hasDL = true
+		if err := g1.end(); err == nil {
+			t.Fatalf("expected SetDeadline clear error from guard.end()")
+		}
+		if !c1.isBroken() || !w1.closed.Load() {
+			t.Fatalf("expected conn marked bad and closed when SetDeadline(zero) fails")
+		}
+
+		c2, _, _, w2, cleanup2 := newPipeDriverConn(t)
+		defer cleanup2()
+		cancelCtx, cancel := context.WithCancel(context.Background())
+		g2, err := c2.beginCtxIO(cancelCtx)
+		if err != nil {
+			cancel()
+			t.Fatalf("beginCtxIO: %v", err)
+		}
+		cancel()
+		if err := g2.end(); !errors.Is(err, context.Canceled) {
+			t.Fatalf("guard.end() err = %v, want context.Canceled", err)
+		}
+		if !c2.isBroken() || !w2.closed.Load() {
+			t.Fatalf("expected conn marked bad and closed when ctx canceled")
+		}
+	})
+
+	t.Run("startup_cancel_on_ready_for_query", func(t *testing.T) {
+		t.Parallel()
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("net.Listen: %v", err)
+		}
+		defer func() { _ = ln.Close() }()
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		srvDone := make(chan struct{})
+		go func() {
+			defer close(srvDone)
+			raw, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			defer func() { _ = raw.Close() }()
+			r := wire.NewReader(raw)
+			w := wire.NewWriter(raw)
+			if _, err := r.ReadStartup(); err != nil {
+				return
+			}
+			_ = w.WriteBackend(&wire.AuthenticationOk{})
+			cancel()
+			// Small yield so AfterFunc races or runs alongside ReadyForQuery.
+			time.Sleep(10 * time.Millisecond)
+			_ = w.WriteBackend(&wire.ReadyForQuery{TxStatus: wire.TxIdle})
+		}()
+
+		connector, err := (&Driver{}).OpenConnector(fmt.Sprintf("postgres://postgres@%s/db?sslmode=disable", ln.Addr().String()))
+		if err != nil {
+			t.Fatalf("OpenConnector: %v", err)
+		}
+		connOut, err := connector.Connect(ctx)
+		if !errors.Is(err, context.Canceled) {
+			if connOut != nil {
+				_ = connOut.Close()
+			}
+			t.Fatalf("Connect(canceled at ReadyForQuery) = (%v, %v), want context.Canceled", connOut, err)
+		}
+		<-srvDone
+	})
+}

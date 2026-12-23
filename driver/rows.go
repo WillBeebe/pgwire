@@ -106,15 +106,20 @@ func (r *pgRows) NextResultSet() error {
 	return nil
 }
 
+func (r *pgRows) readError(err error) error {
+	hasDL := r.guard != nil && r.guard.hasDL
+	r.finishStream(true)
+	if mapped, ok := mapContextErr(r.ctx, hasDL, err); ok {
+		return mapped
+	}
+	return wrapUnexpectedEOF(err)
+}
+
 func (r *pgRows) skipCurrentResultSet() error {
 	for {
 		msg, err := r.conn.reader.ReadBackend()
 		if err != nil {
-			r.finishStream(true)
-			if r.ctx != nil && r.ctx.Err() != nil {
-				return r.ctx.Err()
-			}
-			return wrapUnexpectedEOF(err)
+			return r.readError(err)
 		}
 
 		switch m := msg.(type) {
@@ -156,11 +161,7 @@ func (r *pgRows) Next(dest []driver.Value) error {
 	for {
 		msg, err := r.conn.reader.ReadBackend()
 		if err != nil {
-			r.finishStream(true)
-			if r.ctx != nil && r.ctx.Err() != nil {
-				return r.ctx.Err()
-			}
-			return wrapUnexpectedEOF(err)
+			return r.readError(err)
 		}
 
 		switch m := msg.(type) {
@@ -217,11 +218,7 @@ func (r *pgRows) advanceAfterResultSet() error {
 	for {
 		msg, err := r.conn.reader.ReadBackend()
 		if err != nil {
-			r.finishStream(true)
-			if r.ctx != nil && r.ctx.Err() != nil {
-				return r.ctx.Err()
-			}
-			return wrapUnexpectedEOF(err)
+			return r.readError(err)
 		}
 
 		switch m := msg.(type) {
@@ -307,11 +304,11 @@ func (r *pgRows) Close() error {
 	for {
 		msg, err := r.conn.reader.ReadBackend()
 		if err != nil {
-			r.finishStream(true)
-			if r.ctx != nil && r.ctx.Err() != nil {
-				return r.ctx.Err()
+			streamErr := r.readError(err)
+			if firstErr != nil {
+				return firstErr
 			}
-			return wrapUnexpectedEOF(err)
+			return streamErr
 		}
 		switch m := msg.(type) {
 		case *wire.ReadyForQuery:
@@ -323,6 +320,10 @@ func (r *pgRows) Close() error {
 		case *wire.PGError:
 			if firstErr == nil {
 				firstErr = m
+			}
+			if isFatalPGError(m) {
+				r.finishStream(true)
+				return firstErr
 			}
 		}
 	}

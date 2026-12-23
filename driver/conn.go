@@ -61,6 +61,7 @@ type conn struct {
 
 type ctxGuard struct {
 	conn       *conn
+	ctx        context.Context
 	hasDL      bool
 	cancelDone chan struct{}
 	stop       func() bool
@@ -73,7 +74,7 @@ func (c *conn) beginCtxIO(ctx context.Context) (*ctxGuard, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	g := &ctxGuard{conn: c}
+	g := &ctxGuard{conn: c, ctx: ctx}
 	if dl, ok := ctx.Deadline(); ok {
 		g.hasDL = true
 		if err := c.netConn.SetDeadline(dl); err != nil {
@@ -95,18 +96,36 @@ func (c *conn) beginCtxIO(ctx context.Context) (*ctxGuard, error) {
 	return g, nil
 }
 
-func (g *ctxGuard) end() {
+func (g *ctxGuard) end() error {
 	if g == nil || g.conn == nil {
-		return
+		return nil
 	}
+	stopped := true
 	if g.stop != nil {
-		if !g.stop() {
+		stopped = g.stop()
+		if !stopped {
 			<-g.cancelDone
 		}
 	}
+	var deadlineErr error
 	if g.stop != nil || g.hasDL {
-		_ = g.conn.netConn.SetDeadline(time.Time{})
+		deadlineErr = g.conn.netConn.SetDeadline(time.Time{})
 	}
+	var ctxErr error
+	if g.ctx != nil {
+		ctxErr = g.ctx.Err()
+	}
+	if !stopped || ctxErr != nil || deadlineErr != nil {
+		g.conn.markBad()
+		if ctxErr != nil {
+			return ctxErr
+		}
+		if !stopped {
+			return context.Canceled
+		}
+		return deadlineErr
+	}
+	return nil
 }
 
 func dialAndConnect(ctx context.Context, cfg *Config) (*conn, error) {
@@ -183,7 +202,7 @@ func resolveDialTarget(cfg *Config) (string, string) {
 	return "tcp", net.JoinHostPort(host, cfg.Port)
 }
 
-func (c *conn) startup(ctx context.Context) error {
+func (c *conn) startup(ctx context.Context) (retErr error) {
 	params := make(map[string]string, len(c.cfg.StartupParams)+3)
 	for k, v := range c.cfg.StartupParams {
 		params[k] = v
@@ -200,7 +219,11 @@ func (c *conn) startup(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	defer guard.end()
+	defer func() {
+		if endErr := guard.end(); endErr != nil && retErr == nil {
+			retErr = endErr
+		}
+	}()
 
 	if err := c.writer.WriteFrontend(&wire.StartupMessage{
 		ProtocolVersion: wire.ProtocolVersion3,
@@ -362,6 +385,16 @@ func wrapUnexpectedEOF(err error) error {
 		return io.ErrUnexpectedEOF
 	}
 	return err
+}
+
+func isFatalPGError(e *wire.PGError) bool {
+	if e == nil {
+		return false
+	}
+	return strings.EqualFold(e.Severity, "FATAL") ||
+		strings.EqualFold(e.SeverityUnlocalized, "FATAL") ||
+		strings.EqualFold(e.Severity, "PANIC") ||
+		strings.EqualFold(e.SeverityUnlocalized, "PANIC")
 }
 
 func (c *conn) CheckNamedValue(nv *driver.NamedValue) error {
@@ -599,14 +632,16 @@ type readyOutcome struct {
 	pgErr           *wire.PGError
 }
 
-func (c *conn) roundTripUntilReady(ctx context.Context, msgs ...wire.FrontendMessage) (readyOutcome, error) {
-	var out readyOutcome
-
+func (c *conn) roundTripUntilReady(ctx context.Context, msgs ...wire.FrontendMessage) (out readyOutcome, retErr error) {
 	guard, err := c.beginCtxIO(ctx)
 	if err != nil {
 		return out, err
 	}
-	defer guard.end()
+	defer func() {
+		if endErr := guard.end(); endErr != nil && retErr == nil {
+			retErr = endErr
+		}
+	}()
 
 	if err := c.writer.WriteFrontend(msgs...); err != nil {
 		return out, c.handleIOError(ctx, guard.hasDL, err)
@@ -766,7 +801,9 @@ func (c *conn) startRows(ctx context.Context, initialFields []wire.FieldDescript
 		case *wire.ReadyForQuery:
 			c.txStatus.Store(int32(m.TxStatus))
 			c.inQuery.Store(false)
-			guard.end()
+			if endErr := guard.end(); endErr != nil && firstErr == nil {
+				return nil, endErr
+			}
 			if firstErr != nil {
 				return nil, firstErr
 			}
