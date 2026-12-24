@@ -1787,6 +1787,26 @@ func TestConfigValidation(t *testing.T) {
 	if _, err := pg.Open(context.Background(), pg.Config{Addr: "127.0.0.1:1", MaxFrameSize: -1}); err == nil {
 		t.Fatalf("expected error for negative MaxFrameSize")
 	}
+	// Oversized, invalid UTF-8, and unknown SSLMode must return ErrInvalidSSLMode without panicking.
+	for _, mode := range []auth.SSLMode{
+		auth.SSLMode(strings.Repeat("x", 33)),
+		auth.SSLMode("\xff\xfe"),
+		auth.SSLMode("invalid-ssl-mode"),
+	} {
+		if _, err := pg.Open(context.Background(), pg.Config{Addr: "127.0.0.1:5432", SSLMode: mode}); !errors.Is(err, auth.ErrInvalidSSLMode) {
+			t.Fatalf("Open(SSLMode=%q) err = %v, want auth.ErrInvalidSSLMode", mode, err)
+		}
+	}
+	// Overlong table names (raw or after quote-doubling) must fail rather than truncating SQL.
+	for _, tbl := range []string{
+		strings.Repeat(`"`, 1500) + "." + strings.Repeat(`"`, 1500),
+		strings.Repeat(`"`, 3000),
+		strings.Repeat("a", 625),
+	} {
+		if _, err := pg.Open(context.Background(), pg.Config{Addr: "127.0.0.1:1", Table: tbl}); err == nil {
+			t.Fatalf("Open(Table len=%d) err = nil, want error", len(tbl))
+		}
+	}
 }
 
 func TestNoDriverPackageImport(t *testing.T) {

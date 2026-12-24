@@ -356,7 +356,11 @@ func (sc *serverConn) dispatch(ctx context.Context, op uint8, payload []byte) (u
 		if err != nil {
 			return encodeErrorStatus(err)
 		}
-		return statusOK, encodeEntry(ent)
+		respPayload, err := encodeEntry(ent, sc.server.maxFrameSize)
+		if err != nil {
+			return encodeErrorStatus(err)
+		}
+		return statusOK, respPayload
 
 	case opBatchGet:
 		keys, err := decodeBatchGetRequest(payload)
@@ -367,7 +371,11 @@ func (sc *serverConn) dispatch(ctx context.Context, op uint8, payload []byte) (u
 		if err != nil {
 			return encodeErrorStatus(err)
 		}
-		return statusOK, encodeBatchGetResponse(entries)
+		respPayload, err := encodeBatchGetResponse(entries, sc.server.maxFrameSize)
+		if err != nil {
+			return encodeErrorStatus(err)
+		}
+		return statusOK, respPayload
 
 	case opCompareAndSwap:
 		req, err := decodeCASRequest(payload)
@@ -378,7 +386,11 @@ func (sc *serverConn) dispatch(ctx context.Context, op uint8, payload []byte) (u
 		if err != nil {
 			return encodeErrorStatus(err)
 		}
-		return statusOK, encodeEntry(ent)
+		respPayload, err := encodeEntry(ent, sc.server.maxFrameSize)
+		if err != nil {
+			return encodeErrorStatus(err)
+		}
+		return statusOK, respPayload
 
 	case opFenceLease:
 		req, err := decodeFenceRequest(payload)
@@ -389,7 +401,11 @@ func (sc *serverConn) dispatch(ctx context.Context, op uint8, payload []byte) (u
 		if err != nil {
 			return encodeErrorStatus(err)
 		}
-		return statusOK, encodeLease(lease)
+		respPayload, err := encodeLease(lease, sc.server.maxFrameSize)
+		if err != nil {
+			return encodeErrorStatus(err)
+		}
+		return statusOK, respPayload
 
 	default:
 		return encodeErrorStatus(fmt.Errorf("%w: unknown op %d", ErrMalformedFrame, op))

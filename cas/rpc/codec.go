@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"strings"
 	"time"
 
@@ -140,19 +141,21 @@ func encodeErrorStatus(err error) (uint8, []byte) {
 		errors.Is(err, context.DeadlineExceeded),
 		errors.Is(err, ErrMalformedFrame),
 	)
-	msgPayload, encErr := faricas.TryEncodeRpcStatusMsg([]byte(err.Error()))
-	if encErr != nil {
+	msgOut, encErr := faricas.TryEncodeRpcStatusMsg([]byte(err.Error()))
+	if encErr != nil || !msgOut.Ok {
 		return code, nil
 	}
-	return code, msgPayload
+	return code, msgOut.Data
 }
 
 func decodeStatusError(status uint8, payload []byte) error {
 	if status == statusOK {
 		return nil
 	}
-	rawMsg, _ := faricas.TryDecodeRpcStatusMsg(payload)
-	msg := string(rawMsg)
+	var msg string
+	if rawMsg, err := faricas.TryDecodeRpcStatusMsg(payload); err == nil {
+		msg = string(rawMsg)
+	}
 	switch faricas.RpcStatusToCasErr(status) {
 	case 1:
 		return wrapSentinel(cas.ErrNotFound, msg)
@@ -188,9 +191,22 @@ func wrapSentinel(sentinel error, msg string) error {
 	return fmt.Errorf("%w: %s", sentinel, trimmed)
 }
 
-func encodeGetRequest(key string) []byte {
-	b, _ := faricas.TryEncodeRpcGetReq([]byte(key))
-	return b
+func rpcEncodeOut(out faricas.RpcBytesOut, err error, maxPayload int) ([]byte, error) {
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrMalformedFrame, err)
+	}
+	if !out.Ok {
+		if maxPayload > 0 {
+			return nil, fmt.Errorf("%w: %s (max=%d)", ErrMalformedFrame, out.ErrMsg, maxPayload)
+		}
+		return nil, fmt.Errorf("%w: %s", ErrMalformedFrame, out.ErrMsg)
+	}
+	return out.Data, nil
+}
+
+func encodeGetRequest(key string, maxPayload int) ([]byte, error) {
+	out, err := faricas.TryEncodeRpcGetReq([]byte(key), int64(maxPayload))
+	return rpcEncodeOut(out, err, maxPayload)
 }
 
 func decodeGetRequest(payload []byte) (string, error) {
@@ -204,18 +220,30 @@ func decodeGetRequest(payload []byte) (string, error) {
 	return string(out.Data), nil
 }
 
-func encodeBatchGetRequest(keys []string) []byte {
-	size := 4
-	for _, k := range keys {
-		size += 4 + len(k)
+func encodeBatchGetRequest(keys []string, maxPayload int) ([]byte, error) {
+	if uint64(len(keys)) > math.MaxUint32 {
+		return nil, fmt.Errorf("%w: batch key count %d overflows uint32", ErrMalformedFrame, len(keys))
 	}
-	buf := make([]byte, 0, size)
+	size := uint64(4)
+	for _, k := range keys {
+		if uint64(len(k)) > math.MaxUint32 {
+			return nil, fmt.Errorf("%w: key length %d overflows uint32", ErrMalformedFrame, len(k))
+		}
+		size += 4 + uint64(len(k))
+		if maxPayload > 0 && size > uint64(maxPayload) {
+			return nil, fmt.Errorf("%w: payload_exceeds_max (max=%d)", ErrMalformedFrame, maxPayload)
+		}
+		if size > math.MaxUint32 {
+			return nil, fmt.Errorf("%w: payload_overflows_u32 (len=%d)", ErrMalformedFrame, size)
+		}
+	}
+	buf := make([]byte, 0, int(size))
 	buf = append(buf, faricas.EncodeU32Be(uint32(len(keys)))...)
 	for _, k := range keys {
 		buf = append(buf, faricas.EncodeU32Be(uint32(len(k)))...)
 		buf = append(buf, k...)
 	}
-	return buf
+	return buf, nil
 }
 
 func decodeBatchGetRequest(payload []byte) ([]string, error) {
@@ -245,13 +273,26 @@ func decodeBatchGetRequest(payload []byte) ([]string, error) {
 	return keys, nil
 }
 
-func encodeBatchGetResponse(entries map[string]cas.Entry) []byte {
+func encodeBatchGetResponse(entries map[string]cas.Entry, maxPayload int) ([]byte, error) {
+	if uint64(len(entries)) > math.MaxUint32 {
+		return nil, fmt.Errorf("%w: batch entry count %d overflows uint32", ErrMalformedFrame, len(entries))
+	}
 	buf := make([]byte, 0, 4+len(entries)*64)
 	buf = append(buf, faricas.EncodeU32Be(uint32(len(entries)))...)
 	for _, ent := range entries {
-		buf = append(buf, encodeEntry(ent)...)
+		eb, err := encodeEntry(ent, maxPayload)
+		if err != nil {
+			return nil, err
+		}
+		if maxPayload > 0 && uint64(len(buf))+uint64(len(eb)) > uint64(maxPayload) {
+			return nil, fmt.Errorf("%w: payload_exceeds_max (max=%d)", ErrMalformedFrame, maxPayload)
+		}
+		if uint64(len(buf))+uint64(len(eb)) > math.MaxUint32 {
+			return nil, fmt.Errorf("%w: payload_overflows_u32", ErrMalformedFrame)
+		}
+		buf = append(buf, eb...)
 	}
-	return buf
+	return buf, nil
 }
 
 func decodeBatchGetResponse(payload []byte) (map[string]cas.Entry, error) {
@@ -281,9 +322,9 @@ func decodeBatchGetResponse(payload []byte) (map[string]cas.Entry, error) {
 	return out, nil
 }
 
-func encodeCASRequest(req cas.CASRequest) []byte {
-	b, _ := faricas.TryEncodeRpcCasReq([]byte(req.Key), req.ExpectedVersion, req.Value == nil, req.Value, []byte(req.LeaseToken), req.FenceEpoch)
-	return b
+func encodeCASRequest(req cas.CASRequest, maxPayload int) ([]byte, error) {
+	out, err := faricas.TryEncodeRpcCasReq([]byte(req.Key), req.ExpectedVersion, req.Value == nil, req.Value, []byte(req.LeaseToken), req.FenceEpoch, int64(maxPayload))
+	return rpcEncodeOut(out, err, maxPayload)
 }
 
 func decodeCASRequest(payload []byte) (cas.CASRequest, error) {
@@ -303,9 +344,9 @@ func decodeCASRequest(payload []byte) (cas.CASRequest, error) {
 	}, nil
 }
 
-func encodeFenceRequest(req cas.FenceRequest) []byte {
-	b, _ := faricas.TryEncodeRpcFenceReq([]byte(req.Key), []byte(req.Owner), req.MinEpoch, int64(req.TTL))
-	return b
+func encodeFenceRequest(req cas.FenceRequest, maxPayload int) ([]byte, error) {
+	out, err := faricas.TryEncodeRpcFenceReq([]byte(req.Key), []byte(req.Owner), req.MinEpoch, int64(req.TTL), int64(maxPayload))
+	return rpcEncodeOut(out, err, maxPayload)
 }
 
 func decodeFenceRequest(payload []byte) (cas.FenceRequest, error) {
@@ -324,7 +365,7 @@ func decodeFenceRequest(payload []byte) (cas.FenceRequest, error) {
 	}, nil
 }
 
-func encodeEntry(e cas.Entry) []byte {
+func encodeEntry(e cas.Entry, maxPayload int) ([]byte, error) {
 	hasTime := !e.UpdatedAt.IsZero()
 	var sec, nsec int64
 	if hasTime {
@@ -332,8 +373,8 @@ func encodeEntry(e cas.Entry) []byte {
 		sec = u.Unix()
 		nsec = int64(u.Nanosecond())
 	}
-	b, _ := faricas.TryEncodeRpcEntry([]byte(e.Key), e.Value == nil, e.Value, e.Version, e.Epoch, hasTime, sec, nsec)
-	return b
+	out, err := faricas.TryEncodeRpcEntry([]byte(e.Key), e.Value == nil, e.Value, e.Version, e.Epoch, hasTime, sec, nsec, int64(maxPayload))
+	return rpcEncodeOut(out, err, maxPayload)
 }
 
 func decodeEntry(payload []byte) (cas.Entry, error) {
@@ -347,7 +388,7 @@ func decodeEntry(payload []byte) (cas.Entry, error) {
 	return entryFromFaricas(out), nil
 }
 
-func encodeLease(l cas.Lease) []byte {
+func encodeLease(l cas.Lease, maxPayload int) ([]byte, error) {
 	hasTime := !l.ExpiresAt.IsZero()
 	var sec, nsec int64
 	if hasTime {
@@ -355,8 +396,8 @@ func encodeLease(l cas.Lease) []byte {
 		sec = u.Unix()
 		nsec = int64(u.Nanosecond())
 	}
-	b, _ := faricas.TryEncodeRpcLease([]byte(l.Key), []byte(l.Owner), l.Epoch, []byte(l.Token), hasTime, sec, nsec)
-	return b
+	out, err := faricas.TryEncodeRpcLease([]byte(l.Key), []byte(l.Owner), l.Epoch, []byte(l.Token), hasTime, sec, nsec, int64(maxPayload))
+	return rpcEncodeOut(out, err, maxPayload)
 }
 
 func decodeLease(payload []byte) (cas.Lease, error) {

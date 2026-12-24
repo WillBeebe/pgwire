@@ -173,9 +173,28 @@ func (c *Client) Ping(ctx context.Context) error {
 	return err
 }
 
+func (c *Client) precheck(ctx context.Context) error {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+	}
+	if c == nil {
+		return cas.ErrClosed
+	}
+	return c.terminalErr()
+}
+
 // Get retrieves the current Entry for key, or returns cas.ErrNotFound if absent.
 func (c *Client) Get(ctx context.Context, key string) (cas.Entry, error) {
-	payload, err := c.call(ctx, opGet, encodeGetRequest(key))
+	if err := c.precheck(ctx); err != nil {
+		return cas.Entry{}, err
+	}
+	reqPayload, err := encodeGetRequest(key, c.maxFrameSize)
+	if err != nil {
+		return cas.Entry{}, err
+	}
+	payload, err := c.call(ctx, opGet, reqPayload)
 	if err != nil {
 		return cas.Entry{}, err
 	}
@@ -184,7 +203,14 @@ func (c *Client) Get(ctx context.Context, key string) (cas.Entry, error) {
 
 // BatchGet retrieves entries for all existing keys in keys.
 func (c *Client) BatchGet(ctx context.Context, keys []string) (map[string]cas.Entry, error) {
-	payload, err := c.call(ctx, opBatchGet, encodeBatchGetRequest(keys))
+	if err := c.precheck(ctx); err != nil {
+		return nil, err
+	}
+	reqPayload, err := encodeBatchGetRequest(keys, c.maxFrameSize)
+	if err != nil {
+		return nil, err
+	}
+	payload, err := c.call(ctx, opBatchGet, reqPayload)
 	if err != nil {
 		return nil, err
 	}
@@ -194,7 +220,14 @@ func (c *Client) BatchGet(ctx context.Context, keys []string) (map[string]cas.En
 // CompareAndSwap atomically verifies fencing/lease state and ExpectedVersion
 // on the server and stores a defensive copy of req.Value.
 func (c *Client) CompareAndSwap(ctx context.Context, req cas.CASRequest) (cas.Entry, error) {
-	payload, err := c.call(ctx, opCompareAndSwap, encodeCASRequest(req))
+	if err := c.precheck(ctx); err != nil {
+		return cas.Entry{}, err
+	}
+	reqPayload, err := encodeCASRequest(req, c.maxFrameSize)
+	if err != nil {
+		return cas.Entry{}, err
+	}
+	payload, err := c.call(ctx, opCompareAndSwap, reqPayload)
 	if err != nil {
 		return cas.Entry{}, err
 	}
@@ -204,7 +237,14 @@ func (c *Client) CompareAndSwap(ctx context.Context, req cas.CASRequest) (cas.En
 // FenceLease atomically advances the fencing epoch for req.Key on the server
 // and returns the newly issued Lease.
 func (c *Client) FenceLease(ctx context.Context, req cas.FenceRequest) (cas.Lease, error) {
-	payload, err := c.call(ctx, opFenceLease, encodeFenceRequest(req))
+	if err := c.precheck(ctx); err != nil {
+		return cas.Lease{}, err
+	}
+	reqPayload, err := encodeFenceRequest(req, c.maxFrameSize)
+	if err != nil {
+		return cas.Lease{}, err
+	}
+	payload, err := c.call(ctx, opFenceLease, reqPayload)
 	if err != nil {
 		return cas.Lease{}, err
 	}

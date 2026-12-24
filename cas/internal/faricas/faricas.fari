@@ -245,6 +245,7 @@ end
 
 export record PgPoolConfigOut
     ok: Bool
+    err_code: Int64
     err_msg: Utf8<0, 256>
     max_conns: Int64
     max_frame_size: Int64
@@ -269,6 +270,8 @@ export record PgColsOut
 end
 
 export record PgSqlSetOut
+    ok: Bool
+    err_msg: Utf8<0, 256>
     ddl_sql: Utf8<0, 8192>
     get_sql: Utf8<0, 8192>
     batch_get_prefix: Utf8<0, 8192>
@@ -391,43 +394,79 @@ pure fn u64_to_hex(v: UInt64) -> Utf8<0, 32>
     end
 end
 
-pure fn cat_u256(a: Utf8<0, 256>, b: Utf8<0, 256>) -> Utf8<0, 256>
-    let r: Result<Utf8<0, 256>, Unit> = a.concat(b)
-    match r
-        Ok(s) -> s
-        Err(_) -> a
+pure fn try_cat_u256(ok: Bool, a: Utf8<0, 256>, b: Utf8<0, 256>) -> (Bool, Utf8<0, 256>)
+    if !ok then
+        (false, "")
+    else
+        if a.byte_len() + b.byte_len() > 256u64 then
+            (false, "")
+        else
+            let r: Result<Utf8<0, 256>, Unit> = a.concat(b)
+            match r
+                Ok(s) -> (true, s)
+                Err(_) -> (false, "")
+            end
+        end
     end
 end
 
-pure fn cat_u4096(a: Utf8<0, 4096>, b: Utf8<0, 4096>) -> Utf8<0, 4096>
-    let r: Result<Utf8<0, 4096>, Unit> = a.concat(b)
-    match r
-        Ok(s) -> s
-        Err(_) -> a
+pure fn try_cat_u4096(ok: Bool, a: Utf8<0, 4096>, b: Utf8<0, 4096>) -> (Bool, Utf8<0, 4096>)
+    if !ok then
+        (false, "")
+    else
+        if a.byte_len() + b.byte_len() > 4096u64 then
+            (false, "")
+        else
+            let r: Result<Utf8<0, 4096>, Unit> = a.concat(b)
+            match r
+                Ok(s) -> (true, s)
+                Err(_) -> (false, "")
+            end
+        end
     end
 end
 
-pure fn cat_u8192(a: Utf8<0, 8192>, b: Utf8<0, 8192>) -> Utf8<0, 8192>
-    let r: Result<Utf8<0, 8192>, Unit> = a.concat(b)
-    match r
-        Ok(s) -> s
-        Err(_) -> a
+pure fn try_cat_u8192(ok: Bool, a: Utf8<0, 8192>, b: Utf8<0, 8192>) -> (Bool, Utf8<0, 8192>)
+    if !ok then
+        (false, "")
+    else
+        if a.byte_len() + b.byte_len() > 8192u64 then
+            (false, "")
+        else
+            let r: Result<Utf8<0, 8192>, Unit> = a.concat(b)
+            match r
+                Ok(s) -> (true, s)
+                Err(_) -> (false, "")
+            end
+        end
     end
 end
 
-pure fn cat_bytes(a: Bytes<0, 134217728>, b: Bytes<0, 134217728>) -> Bytes<0, 134217728>
-    let r: Result<Bytes<0, 134217728>, Unit> = a.concat(b)
-    match r
-        Ok(out) -> out
-        Err(_) -> a
+pure fn try_cat_bytes(ok: Bool, a: Bytes<0, 134217728>, b: Bytes<0, 134217728>) -> (Bool, Bytes<0, 134217728>)
+    if !ok then
+        (false, b"")
+    else
+        if a.len() + b.len() > 134217728u64 then
+            (false, b"")
+        else
+            let r: Result<Bytes<0, 134217728>, Unit> = a.concat(b)
+            match r
+                Ok(out) -> (true, out)
+                Err(_) -> (false, b"")
+            end
+        end
     end
 end
 
-pure fn slice_bytes(b: Bytes<0, 134217728>, lo: UInt64, hi: UInt64) -> Bytes<0, 134217728>
-    let r: Result<Bytes<0, 134217728>, Unit> = b.slice(lo, hi)
-    match r
-        Ok(out) -> out
-        Err(_) -> b""
+pure fn try_slice_bytes(b: Bytes<0, 134217728>, lo: UInt64, hi: UInt64) -> (Bool, Bytes<0, 134217728>)
+    if lo > hi || hi > b.len() then
+        (false, b"")
+    else
+        let r: Result<Bytes<0, 134217728>, Unit> = b.slice(lo, hi)
+        match r
+            Ok(out) -> (true, out)
+            Err(_) -> (false, b"")
+        end
     end
 end
 
@@ -640,28 +679,36 @@ export pure fn encode_wal_header_prefix(in: WalHeaderEncodeIn) -> WalHeaderEncod
                 if (in.flags & 1u8) != in.flags then
                     wal_enc_err("unknown flags")
                 else
-                    let h0: Utf8<0, 256> = cat_u256("5047574c0001", cat_u256(u8_to_hex(in.op), u8_to_hex(in.flags)))
-                    let h1: Utf8<0, 256> = cat_u256(u64_to_hex(in.seq), u64_to_hex(in.epoch))
-                    let h2: Utf8<0, 256> = cat_u256(u64_to_hex(in.entry_version), u64_to_hex(i64_to_u64_bits(in.expires_at)))
-                    let h3: Utf8<0, 256> = cat_u256(u32_to_hex(in.key_len as UInt32), u32_to_hex(in.val_len as UInt32))
-                    let h4: Utf8<0, 256> = cat_u256(u32_to_hex(in.owner_len as UInt32), u32_to_hex(in.token_len as UInt32))
-                    let full_hex: Utf8<0, 256> = cat_u256(h0, cat_u256(cat_u256(h1, h2), cat_u256(h3, h4)))
-                    let hdr_res: Result<Bytes<0, 56>, Unit> = hex_decode(full_hex)
-                    match hdr_res
-                        Ok(hdr) -> do
-                            if hdr.len() != 56u64 then
-                                wal_enc_err("internal header length mismatch")
-                            else
-                                WalHeaderEncodeOut {
-                                    ok: true,
-                                    err_msg: "",
-                                    header56: hdr,
-                                    payload_len: p0,
-                                    total_len: 60u64 + p0 + 4u64
-                                }
+                    let s0: (Bool, Utf8<0, 256>) = try_cat_u256(true, "5047574c0001", u8_to_hex(in.op))
+                    let s1: (Bool, Utf8<0, 256>) = try_cat_u256(s0.0, s0.1, u8_to_hex(in.flags))
+                    let s2: (Bool, Utf8<0, 256>) = try_cat_u256(s1.0, s1.1, u64_to_hex(in.seq))
+                    let s3: (Bool, Utf8<0, 256>) = try_cat_u256(s2.0, s2.1, u64_to_hex(in.epoch))
+                    let s4: (Bool, Utf8<0, 256>) = try_cat_u256(s3.0, s3.1, u64_to_hex(in.entry_version))
+                    let s5: (Bool, Utf8<0, 256>) = try_cat_u256(s4.0, s4.1, u64_to_hex(i64_to_u64_bits(in.expires_at)))
+                    let s6: (Bool, Utf8<0, 256>) = try_cat_u256(s5.0, s5.1, u32_to_hex(in.key_len as UInt32))
+                    let s7: (Bool, Utf8<0, 256>) = try_cat_u256(s6.0, s6.1, u32_to_hex(in.val_len as UInt32))
+                    let s8: (Bool, Utf8<0, 256>) = try_cat_u256(s7.0, s7.1, u32_to_hex(in.owner_len as UInt32))
+                    let s9: (Bool, Utf8<0, 256>) = try_cat_u256(s8.0, s8.1, u32_to_hex(in.token_len as UInt32))
+                    if !s9.0 then
+                        wal_enc_err("internal hex overflow")
+                    else
+                        let hdr_res: Result<Bytes<0, 56>, Unit> = hex_decode(s9.1)
+                        match hdr_res
+                            Ok(hdr) -> do
+                                if hdr.len() != 56u64 then
+                                    wal_enc_err("internal header length mismatch")
+                                else
+                                    WalHeaderEncodeOut {
+                                        ok: true,
+                                        err_msg: "",
+                                        header56: hdr,
+                                        payload_len: p0,
+                                        total_len: 60u64 + p0 + 4u64
+                                    }
+                                end
                             end
+                            Err(_) -> wal_enc_err("internal hex decode failed")
                         end
-                        Err(_) -> wal_enc_err("internal hex decode failed")
                     end
                 end
             end
@@ -876,20 +923,26 @@ export pure fn encode_rpc_header(op: UInt8, flags: UInt8, status: UInt8, request
         if payload_len > max_u32_u64() then
             RpcHeaderEncodeOut { ok: false, err_kind: "payload_overflows_u32", header28: b"" }
         else
-            let h0: Utf8<0, 256> = cat_u256("4341535201", cat_u256(u8_to_hex(op), cat_u256(u8_to_hex(flags), u8_to_hex(status))))
-            let h1: Utf8<0, 256> = cat_u256(u64_to_hex(request_id), u64_to_hex(i64_to_u64_bits(deadline_ns)))
-            let h2: Utf8<0, 256> = u32_to_hex(payload_len as UInt32)
-            let full_hex: Utf8<0, 256> = cat_u256(h0, cat_u256(h1, h2))
-            let res: Result<Bytes<0, 28>, Unit> = hex_decode(full_hex)
-            match res
-                Ok(hdr) -> do
-                    if hdr.len() != 28u64 then
-                        RpcHeaderEncodeOut { ok: false, err_kind: "internal_len", header28: b"" }
-                    else
-                        RpcHeaderEncodeOut { ok: true, err_kind: "", header28: hdr }
+            let s0: (Bool, Utf8<0, 256>) = try_cat_u256(true, "4341535201", u8_to_hex(op))
+            let s1: (Bool, Utf8<0, 256>) = try_cat_u256(s0.0, s0.1, u8_to_hex(flags))
+            let s2: (Bool, Utf8<0, 256>) = try_cat_u256(s1.0, s1.1, u8_to_hex(status))
+            let s3: (Bool, Utf8<0, 256>) = try_cat_u256(s2.0, s2.1, u64_to_hex(request_id))
+            let s4: (Bool, Utf8<0, 256>) = try_cat_u256(s3.0, s3.1, u64_to_hex(i64_to_u64_bits(deadline_ns)))
+            let s5: (Bool, Utf8<0, 256>) = try_cat_u256(s4.0, s4.1, u32_to_hex(payload_len as UInt32))
+            if !s5.0 then
+                RpcHeaderEncodeOut { ok: false, err_kind: "internal_hex", header28: b"" }
+            else
+                let res: Result<Bytes<0, 28>, Unit> = hex_decode(s5.1)
+                match res
+                    Ok(hdr) -> do
+                        if hdr.len() != 28u64 then
+                            RpcHeaderEncodeOut { ok: false, err_kind: "internal_len", header28: b"" }
+                        else
+                            RpcHeaderEncodeOut { ok: true, err_kind: "", header28: hdr }
+                        end
                     end
+                    Err(_) -> RpcHeaderEncodeOut { ok: false, err_kind: "internal_hex", header28: b"" }
                 end
-                Err(_) -> RpcHeaderEncodeOut { ok: false, err_kind: "internal_hex", header28: b"" }
             end
         end
     end
@@ -1009,32 +1062,54 @@ export pure fn rpc_effective_timeout_ns(client_deadline_ns: Int64, handler_timeo
     end
 end
 
-pure fn append_rpc_string(buf: Bytes<0, 134217728>, s: Bytes<0, 134217728>) -> Bytes<0, 134217728>
-    let hdr: Bytes<0, 134217728> = encode_u32_bytes(s.len() as UInt32)
-    cat_bytes(cat_bytes(buf, hdr), s)
-end
-
-pure fn append_rpc_bytes(buf: Bytes<0, 134217728>, is_nil: Bool, b: Bytes<0, 134217728>) -> Bytes<0, 134217728>
-    if is_nil then
-        cat_bytes(buf, encode_u32_bytes(4294967295u32))
+pure fn rpc_payload_size_err(total: UInt64, max_payload: Int64) -> Utf8<0, 128>
+    if max_payload > 0i64 && total > (max_payload as UInt64) then
+        "payload_exceeds_max"
     else
-        let hdr: Bytes<0, 134217728> = encode_u32_bytes(b.len() as UInt32)
-        cat_bytes(cat_bytes(buf, hdr), b)
+        if total > 134217728u64 then
+            "payload_exceeds_max_buffer"
+        else
+            ""
+        end
     end
 end
 
-pure fn append_rpc_time(buf: Bytes<0, 134217728>, has_time: Bool, unix_sec: Int64, nsec: Int64) -> Bytes<0, 134217728>
-    if !has_time then
-        cat_bytes(buf, b"\x00")
+pure fn rpc_bytes_from_pair(r: (Bool, Bytes<0, 134217728>)) -> RpcBytesOut
+    if !r.0 then
+        RpcBytesOut { ok: false, err_msg: "payload_concat_overflow", data: b"" }
     else
-        let b1: Bytes<0, 134217728> = cat_bytes(buf, b"\x01")
-        let b2: Bytes<0, 134217728> = cat_bytes(b1, encode_u64_bytes(i64_to_u64_bits(unix_sec)))
-        cat_bytes(b2, encode_u32_bytes(nsec as UInt32))
+        RpcBytesOut { ok: true, err_msg: "", data: r.1 }
+    end
+end
+
+pure fn append_rpc_string(ok: Bool, buf: Bytes<0, 134217728>, s: Bytes<0, 134217728>) -> (Bool, Bytes<0, 134217728>)
+    let hdr: Bytes<0, 134217728> = encode_u32_bytes(s.len() as UInt32)
+    let b1: (Bool, Bytes<0, 134217728>) = try_cat_bytes(ok, buf, hdr)
+    try_cat_bytes(b1.0, b1.1, s)
+end
+
+pure fn append_rpc_bytes(ok: Bool, buf: Bytes<0, 134217728>, is_nil: Bool, b: Bytes<0, 134217728>) -> (Bool, Bytes<0, 134217728>)
+    if is_nil then
+        try_cat_bytes(ok, buf, encode_u32_bytes(4294967295u32))
+    else
+        let hdr: Bytes<0, 134217728> = encode_u32_bytes(b.len() as UInt32)
+        let b1: (Bool, Bytes<0, 134217728>) = try_cat_bytes(ok, buf, hdr)
+        try_cat_bytes(b1.0, b1.1, b)
+    end
+end
+
+pure fn append_rpc_time(ok: Bool, buf: Bytes<0, 134217728>, has_time: Bool, unix_sec: Int64, nsec: Int64) -> (Bool, Bytes<0, 134217728>)
+    if !has_time then
+        try_cat_bytes(ok, buf, b"\x00")
+    else
+        let b1: (Bool, Bytes<0, 134217728>) = try_cat_bytes(ok, buf, b"\x01")
+        let b2: (Bool, Bytes<0, 134217728>) = try_cat_bytes(b1.0, b1.1, encode_u64_bytes(i64_to_u64_bits(unix_sec)))
+        try_cat_bytes(b2.0, b2.1, encode_u32_bytes(nsec as UInt32))
     end
 end
 
 pure fn read_rpc_bytes_at(p: Bytes<0, 134217728>, pos: UInt64, allow_nil: Bool) -> (Bool, Bool, Bytes<0, 134217728>, UInt64, Utf8<0, 128>)
-    if pos + 4u64 > p.len() then
+    if pos > p.len() || p.len() - pos < 4u64 then
         (false, false, b"", pos, "unexpected EOF reading length")
     else
         let n: UInt64 = be_u32(p, pos) as UInt64
@@ -1048,7 +1123,12 @@ pure fn read_rpc_bytes_at(p: Bytes<0, 134217728>, pos: UInt64, allow_nil: Bool) 
                 if n == 0u64 then
                     (true, false, b"", p1, "")
                 else
-                    (true, false, slice_bytes(p, p1, p1 + n), p1 + n, "")
+                    let sl: (Bool, Bytes<0, 134217728>) = try_slice_bytes(p, p1, p1 + n)
+                    if !sl.0 then
+                        (false, false, b"", pos, "slice out of bounds")
+                    else
+                        (true, false, sl.1, p1 + n, "")
+                    end
                 end
             end
         end
@@ -1075,8 +1155,14 @@ pure fn read_rpc_time_at(p: Bytes<0, 134217728>, pos: UInt64) -> (Bool, Bool, In
     end
 end
 
-export pure fn encode_rpc_get_req(key: Bytes<0, 67108864>) -> Bytes<0, 134217728>
-    append_rpc_string(b"", key)
+export pure fn encode_rpc_get_req(key: Bytes<0, 134217728>, max_payload: Int64) -> RpcBytesOut
+    let total: UInt64 = 4u64 + key.len()
+    let sz_err: Utf8<0, 128> = rpc_payload_size_err(total, max_payload)
+    if sz_err.byte_len() > 0u64 then
+        RpcBytesOut { ok: false, err_msg: sz_err, data: b"" }
+    else
+        rpc_bytes_from_pair(append_rpc_string(true, b"", key))
+    end
 end
 
 export pure fn decode_rpc_get_req(payload: Bytes<0, 134217728>) -> RpcBytesOut
@@ -1092,8 +1178,14 @@ export pure fn decode_rpc_get_req(payload: Bytes<0, 134217728>) -> RpcBytesOut
     end
 end
 
-export pure fn encode_rpc_status_msg(msg: Bytes<0, 67108864>) -> Bytes<0, 134217728>
-    append_rpc_string(b"", msg)
+export pure fn encode_rpc_status_msg(msg: Bytes<0, 134217728>) -> RpcBytesOut
+    let total: UInt64 = 4u64 + msg.len()
+    let sz_err: Utf8<0, 128> = rpc_payload_size_err(total, 0i64)
+    if sz_err.byte_len() > 0u64 then
+        RpcBytesOut { ok: false, err_msg: sz_err, data: b"" }
+    else
+        rpc_bytes_from_pair(append_rpc_string(true, b"", msg))
+    end
 end
 
 export pure fn decode_rpc_status_msg(payload: Bytes<0, 134217728>) -> Bytes<0, 134217728>
@@ -1128,12 +1220,20 @@ export pure fn decode_rpc_string_at(payload: Bytes<0, 134217728>, pos: UInt64) -
     end
 end
 
-export pure fn encode_rpc_cas_req(key: Bytes<0, 67108864>, expected_version: UInt64, val_is_nil: Bool, val: Bytes<0, 67108864>, lease_token: Bytes<0, 67108864>, fence_epoch: UInt64) -> Bytes<0, 134217728>
-    let b0: Bytes<0, 134217728> = append_rpc_string(b"", key)
-    let b1: Bytes<0, 134217728> = cat_bytes(b0, encode_u64_bytes(expected_version))
-    let b2: Bytes<0, 134217728> = append_rpc_bytes(b1, val_is_nil, val)
-    let b3: Bytes<0, 134217728> = append_rpc_string(b2, lease_token)
-    cat_bytes(b3, encode_u64_bytes(fence_epoch))
+export pure fn encode_rpc_cas_req(key: Bytes<0, 134217728>, expected_version: UInt64, val_is_nil: Bool, val: Bytes<0, 134217728>, lease_token: Bytes<0, 134217728>, fence_epoch: UInt64, max_payload: Int64) -> RpcBytesOut
+    let val_wire: UInt64 = if val_is_nil then 4u64 else 4u64 + val.len() end
+    let total: UInt64 = 4u64 + key.len() + 8u64 + val_wire + 4u64 + lease_token.len() + 8u64
+    let sz_err: Utf8<0, 128> = rpc_payload_size_err(total, max_payload)
+    if sz_err.byte_len() > 0u64 then
+        RpcBytesOut { ok: false, err_msg: sz_err, data: b"" }
+    else
+        let b0: (Bool, Bytes<0, 134217728>) = append_rpc_string(true, b"", key)
+        let b1: (Bool, Bytes<0, 134217728>) = try_cat_bytes(b0.0, b0.1, encode_u64_bytes(expected_version))
+        let b2: (Bool, Bytes<0, 134217728>) = append_rpc_bytes(b1.0, b1.1, val_is_nil, val)
+        let b3: (Bool, Bytes<0, 134217728>) = append_rpc_string(b2.0, b2.1, lease_token)
+        let b4: (Bool, Bytes<0, 134217728>) = try_cat_bytes(b3.0, b3.1, encode_u64_bytes(fence_epoch))
+        rpc_bytes_from_pair(b4)
+    end
 end
 
 pure fn cas_req_err(msg: Utf8<0, 128>) -> RpcCasReqOut
@@ -1184,11 +1284,18 @@ export pure fn decode_rpc_cas_req(payload: Bytes<0, 134217728>) -> RpcCasReqOut
     end
 end
 
-export pure fn encode_rpc_fence_req(key: Bytes<0, 67108864>, owner: Bytes<0, 67108864>, min_epoch: UInt64, ttl_ns: Int64) -> Bytes<0, 134217728>
-    let b0: Bytes<0, 134217728> = append_rpc_string(b"", key)
-    let b1: Bytes<0, 134217728> = append_rpc_string(b0, owner)
-    let b2: Bytes<0, 134217728> = cat_bytes(b1, encode_u64_bytes(min_epoch))
-    cat_bytes(b2, encode_u64_bytes(i64_to_u64_bits(ttl_ns)))
+export pure fn encode_rpc_fence_req(key: Bytes<0, 134217728>, owner: Bytes<0, 134217728>, min_epoch: UInt64, ttl_ns: Int64, max_payload: Int64) -> RpcBytesOut
+    let total: UInt64 = 4u64 + key.len() + 4u64 + owner.len() + 16u64
+    let sz_err: Utf8<0, 128> = rpc_payload_size_err(total, max_payload)
+    if sz_err.byte_len() > 0u64 then
+        RpcBytesOut { ok: false, err_msg: sz_err, data: b"" }
+    else
+        let b0: (Bool, Bytes<0, 134217728>) = append_rpc_string(true, b"", key)
+        let b1: (Bool, Bytes<0, 134217728>) = append_rpc_string(b0.0, b0.1, owner)
+        let b2: (Bool, Bytes<0, 134217728>) = try_cat_bytes(b1.0, b1.1, encode_u64_bytes(min_epoch))
+        let b3: (Bool, Bytes<0, 134217728>) = try_cat_bytes(b2.0, b2.1, encode_u64_bytes(i64_to_u64_bits(ttl_ns)))
+        rpc_bytes_from_pair(b3)
+    end
 end
 
 pure fn fence_req_err(msg: Utf8<0, 128>) -> RpcFenceReqOut
@@ -1220,12 +1327,21 @@ export pure fn decode_rpc_fence_req(payload: Bytes<0, 134217728>) -> RpcFenceReq
     end
 end
 
-export pure fn encode_rpc_entry(key: Bytes<0, 67108864>, val_is_nil: Bool, val: Bytes<0, 67108864>, version: UInt64, epoch: UInt64, has_time: Bool, unix_sec: Int64, nsec: Int64) -> Bytes<0, 134217728>
-    let b0: Bytes<0, 134217728> = append_rpc_string(b"", key)
-    let b1: Bytes<0, 134217728> = append_rpc_bytes(b0, val_is_nil, val)
-    let b2: Bytes<0, 134217728> = cat_bytes(b1, encode_u64_bytes(version))
-    let b3: Bytes<0, 134217728> = cat_bytes(b2, encode_u64_bytes(epoch))
-    append_rpc_time(b3, has_time, unix_sec, nsec)
+export pure fn encode_rpc_entry(key: Bytes<0, 134217728>, val_is_nil: Bool, val: Bytes<0, 134217728>, version: UInt64, epoch: UInt64, has_time: Bool, unix_sec: Int64, nsec: Int64, max_payload: Int64) -> RpcBytesOut
+    let val_wire: UInt64 = if val_is_nil then 4u64 else 4u64 + val.len() end
+    let time_wire: UInt64 = if has_time then 13u64 else 1u64 end
+    let total: UInt64 = 4u64 + key.len() + val_wire + 16u64 + time_wire
+    let sz_err: Utf8<0, 128> = rpc_payload_size_err(total, max_payload)
+    if sz_err.byte_len() > 0u64 then
+        RpcBytesOut { ok: false, err_msg: sz_err, data: b"" }
+    else
+        let b0: (Bool, Bytes<0, 134217728>) = append_rpc_string(true, b"", key)
+        let b1: (Bool, Bytes<0, 134217728>) = append_rpc_bytes(b0.0, b0.1, val_is_nil, val)
+        let b2: (Bool, Bytes<0, 134217728>) = try_cat_bytes(b1.0, b1.1, encode_u64_bytes(version))
+        let b3: (Bool, Bytes<0, 134217728>) = try_cat_bytes(b2.0, b2.1, encode_u64_bytes(epoch))
+        let b4: (Bool, Bytes<0, 134217728>) = append_rpc_time(b3.0, b3.1, has_time, unix_sec, nsec)
+        rpc_bytes_from_pair(b4)
+    end
 end
 
 pure fn entry_at_err(msg: Utf8<0, 128>, pos: UInt64) -> RpcEntryAtOut
@@ -1274,12 +1390,20 @@ export pure fn decode_rpc_entry_at(payload: Bytes<0, 134217728>, pos: UInt64, re
     end
 end
 
-export pure fn encode_rpc_lease(key: Bytes<0, 67108864>, owner: Bytes<0, 67108864>, epoch: UInt64, token: Bytes<0, 67108864>, has_time: Bool, unix_sec: Int64, nsec: Int64) -> Bytes<0, 134217728>
-    let b0: Bytes<0, 134217728> = append_rpc_string(b"", key)
-    let b1: Bytes<0, 134217728> = append_rpc_string(b0, owner)
-    let b2: Bytes<0, 134217728> = cat_bytes(b1, encode_u64_bytes(epoch))
-    let b3: Bytes<0, 134217728> = append_rpc_string(b2, token)
-    append_rpc_time(b3, has_time, unix_sec, nsec)
+export pure fn encode_rpc_lease(key: Bytes<0, 134217728>, owner: Bytes<0, 134217728>, epoch: UInt64, token: Bytes<0, 134217728>, has_time: Bool, unix_sec: Int64, nsec: Int64, max_payload: Int64) -> RpcBytesOut
+    let time_wire: UInt64 = if has_time then 13u64 else 1u64 end
+    let total: UInt64 = 4u64 + key.len() + 4u64 + owner.len() + 8u64 + 4u64 + token.len() + time_wire
+    let sz_err: Utf8<0, 128> = rpc_payload_size_err(total, max_payload)
+    if sz_err.byte_len() > 0u64 then
+        RpcBytesOut { ok: false, err_msg: sz_err, data: b"" }
+    else
+        let b0: (Bool, Bytes<0, 134217728>) = append_rpc_string(true, b"", key)
+        let b1: (Bool, Bytes<0, 134217728>) = append_rpc_string(b0.0, b0.1, owner)
+        let b2: (Bool, Bytes<0, 134217728>) = try_cat_bytes(b1.0, b1.1, encode_u64_bytes(epoch))
+        let b3: (Bool, Bytes<0, 134217728>) = append_rpc_string(b2.0, b2.1, token)
+        let b4: (Bool, Bytes<0, 134217728>) = append_rpc_time(b3.0, b3.1, has_time, unix_sec, nsec)
+        rpc_bytes_from_pair(b4)
+    end
 end
 
 pure fn lease_err(msg: Utf8<0, 128>) -> RpcLeaseOut
@@ -1334,14 +1458,16 @@ end
 # 4. PostgreSQL Backend Config, Validation, SQL Builders, & Response Rules
 # ---------------------------------------------------------------------------
 
-pure fn quote_ident_part(part: Utf8<0, 4096>) -> Utf8<0, 4096>
+pure fn try_quote_ident_part(part: Utf8<0, 4096>) -> (Bool, Utf8<0, 4096>)
     let pieces: Seq<Utf8<0, 4096>, 0, 4097> = part.split("\"")
     let body_r: Result<Utf8<0, 4096>, Unit> = str_join(pieces, "\"\"")
-    let body: Utf8<0, 4096> = match body_r
-        Ok(s) -> s
-        Err(_) -> part
+    match body_r
+        Err(_) -> (false, "")
+        Ok(body) -> do
+            let q0: (Bool, Utf8<0, 4096>) = try_cat_u4096(true, "\"", body)
+            try_cat_u4096(q0.0, q0.1, "\"")
+        end
     end
-    cat_u4096("\"", cat_u4096(body, "\""))
 end
 
 export pure fn pg_quote_table_ident(table: Bytes<0, 4096>) -> PgIdentOut
@@ -1362,11 +1488,11 @@ export pure fn pg_quote_table_ident(table: Bytes<0, 4096>) -> PgIdentOut
                         if p0.byte_len() == 0u64 then
                             PgIdentOut { ok: false, err_msg: "pg: invalid empty identifier in table name", ident: "" }
                         else
-                            if p0.byte_len() > 2000u64 then
+                            let q0: (Bool, Utf8<0, 4096>) = try_quote_ident_part(p0)
+                            if !q0.0 || q0.1.byte_len() > 600u64 then
                                 PgIdentOut { ok: false, err_msg: "pg: table identifier too long", ident: "" }
                             else
-                                let q0: Utf8<0, 4096> = quote_ident_part(p0)
-                                PgIdentOut { ok: true, err_msg: "", ident: q0 }
+                                PgIdentOut { ok: true, err_msg: "", ident: q0.1 }
                             end
                         end
                     else
@@ -1375,12 +1501,14 @@ export pure fn pg_quote_table_ident(table: Bytes<0, 4096>) -> PgIdentOut
                         if p0.byte_len() == 0u64 || p1.byte_len() == 0u64 then
                             PgIdentOut { ok: false, err_msg: "pg: invalid empty identifier in table name", ident: "" }
                         else
-                            if p0.byte_len() > 2000u64 || p1.byte_len() > 2000u64 then
+                            let q0: (Bool, Utf8<0, 4096>) = try_quote_ident_part(p0)
+                            let q1: (Bool, Utf8<0, 4096>) = try_quote_ident_part(p1)
+                            let d0: (Bool, Utf8<0, 4096>) = try_cat_u4096(q0.0 && q1.0, q0.1, ".")
+                            let full: (Bool, Utf8<0, 4096>) = try_cat_u4096(d0.0, d0.1, q1.1)
+                            if !full.0 || full.1.byte_len() > 600u64 then
                                 PgIdentOut { ok: false, err_msg: "pg: table identifier too long", ident: "" }
                             else
-                                let q0: Utf8<0, 4096> = quote_ident_part(p0)
-                                let q1: Utf8<0, 4096> = quote_ident_part(p1)
-                                PgIdentOut { ok: true, err_msg: "", ident: cat_u4096(q0, cat_u4096(".", q1)) }
+                                PgIdentOut { ok: true, err_msg: "", ident: full.1 }
                             end
                         end
                     end
@@ -1390,17 +1518,25 @@ export pure fn pg_quote_table_ident(table: Bytes<0, 4096>) -> PgIdentOut
     end
 end
 
+pure fn pg_is_valid_ssl_mode(m: Utf8<0, 32>) -> Bool
+    str_eq(m, "disable") || str_eq(m, "allow") || str_eq(m, "prefer") || str_eq(m, "require") || str_eq(m, "verify-ca") || str_eq(m, "verify-full")
+end
+
 export pure fn pg_validate_pool_config(has_addr: Bool, has_dial: Bool, max_conns: Int64, max_frame_size: Int64, default_max_frame_size: Int64, ssl_mode: Utf8<0, 32>) -> PgPoolConfigOut
     if !has_addr && !has_dial then
-        PgPoolConfigOut { ok: false, err_msg: "pg: Addr or DialContext must be configured", max_conns: 0i64, max_frame_size: 0i64, ssl_mode: "" }
+        PgPoolConfigOut { ok: false, err_code: 1i64, err_msg: "pg: Addr or DialContext must be configured", max_conns: 0i64, max_frame_size: 0i64, ssl_mode: "" }
     else
         if max_frame_size < 0i64 then
-            PgPoolConfigOut { ok: false, err_msg: "pg: invalid negative MaxFrameSize", max_conns: 0i64, max_frame_size: 0i64, ssl_mode: "" }
+            PgPoolConfigOut { ok: false, err_code: 2i64, err_msg: "pg: invalid negative MaxFrameSize", max_conns: 0i64, max_frame_size: 0i64, ssl_mode: "" }
         else
-            let mc: Int64 = if max_conns <= 0i64 then 8i64 else max_conns end
-            let mfs: Int64 = if max_frame_size == 0i64 then default_max_frame_size else max_frame_size end
             let sm: Utf8<0, 32> = if ssl_mode.byte_len() == 0u64 then "prefer" else ssl_mode end
-            PgPoolConfigOut { ok: true, err_msg: "", max_conns: mc, max_frame_size: mfs, ssl_mode: sm }
+            if !pg_is_valid_ssl_mode(sm) then
+                PgPoolConfigOut { ok: false, err_code: 3i64, err_msg: "auth: invalid SSL mode", max_conns: 0i64, max_frame_size: 0i64, ssl_mode: "" }
+            else
+                let mc: Int64 = if max_conns <= 0i64 then 8i64 else max_conns end
+                let mfs: Int64 = if max_frame_size == 0i64 then default_max_frame_size else max_frame_size end
+                PgPoolConfigOut { ok: true, err_code: 0i64, err_msg: "", max_conns: mc, max_frame_size: mfs, ssl_mode: sm }
+            end
         end
     end
 end
@@ -1520,35 +1656,68 @@ export pure fn pg_check_handshake_ready(auth_ok: Bool, tx_status: UInt8) -> Int6
     end
 end
 
-export pure fn pg_build_sqls(t: Utf8<0, 4096>) -> PgSqlSetOut
-    let ddl0: Utf8<0, 8192> = cat_u8192("CREATE TABLE IF NOT EXISTS ", t)
-    let ddl: Utf8<0, 8192> = cat_u8192(ddl0, " (\n    key         TEXT PRIMARY KEY,\n    present     BOOLEAN NOT NULL DEFAULT FALSE,\n    value       BYTEA,\n    version     BIGINT NOT NULL DEFAULT 0,\n    epoch       BIGINT NOT NULL DEFAULT 0,\n    updated_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),\n    lease_owner TEXT,\n    lease_token TEXT,\n    lease_exp   TIMESTAMPTZ\n)")
-    let get0: Utf8<0, 8192> = cat_u8192("SELECT key, value, version, epoch, updated_at FROM ", t)
-    let get_sql: Utf8<0, 8192> = cat_u8192(get0, " WHERE key = $1 AND present = TRUE")
-    let batch_pfx: Utf8<0, 8192> = cat_u8192(get0, " WHERE present = TRUE AND key IN (")
-
-    let c1: Utf8<0, 8192> = cat_u8192("WITH\ncur AS (\n    SELECT key, present, version, epoch, updated_at, lease_token, lease_exp\n    FROM ", t)
-    let c2: Utf8<0, 8192> = cat_u8192(c1, "\n    WHERE key = $1\n    FOR UPDATE\n),\nchk AS (\n    SELECT\n        CASE\n            WHEN $5 > 0 AND $5 < cur.epoch THEN 'fenced'\n            WHEN $5 = 0 AND $4 = '' AND cur.epoch > 0 THEN 'fenced'\n            WHEN cur.lease_token IS NOT NULL AND ($4 = '' OR $4 <> cur.lease_token) THEN 'invalid_lease'\n            WHEN cur.lease_token IS NOT NULL AND clock_timestamp() >= cur.lease_exp THEN 'invalid_lease'\n            WHEN cur.lease_token IS NOT NULL AND $5 > 0 AND $5 <> cur.epoch THEN 'invalid_lease'\n            WHEN cur.lease_token IS NULL AND $4 <> '' THEN 'invalid_lease'\n            WHEN (CASE WHEN cur.present THEN cur.version ELSE 0::bigint END) <> $3 THEN 'cas_mismatch'\n            WHEN cur.present AND cur.version >= 9223372036854775807 THEN 'cas_mismatch'\n            ELSE 'ok'\n        END AS status,\n        CASE\n            WHEN cur.lease_token IS NOT NULL THEN cur.epoch\n            WHEN $5 > 0 THEN $5\n            ELSE cur.epoch\n        END AS next_epoch,\n        CASE WHEN cur.present THEN cur.version ELSE 0::bigint END AS curr_ver,\n        cur.updated_at AS prev_updated_at\n    FROM cur\n),\nupd AS (\n    UPDATE ")
-    let c3: Utf8<0, 8192> = cat_u8192(c2, t)
-    let c4: Utf8<0, 8192> = cat_u8192(c3, "\n    SET\n        present    = TRUE,\n        value      = $2,\n        version    = chk.curr_ver + 1,\n        epoch      = chk.next_epoch,\n        updated_at = GREATEST(clock_timestamp(), chk.prev_updated_at)\n    FROM chk\n    WHERE ")
-    let c5: Utf8<0, 8192> = cat_u8192(c4, t)
-    let c6: Utf8<0, 8192> = cat_u8192(c5, ".key = $1\n      AND chk.status = 'ok'\n    RETURNING ")
-    let c7: Utf8<0, 8192> = cat_u8192(c6, cat_u8192(t, cat_u8192(".key, ", cat_u8192(t, cat_u8192(".value, ", t)))))
-    let c8: Utf8<0, 8192> = cat_u8192(c7, cat_u8192(".version, ", cat_u8192(t, cat_u8192(".epoch, ", cat_u8192(t, ".updated_at\n),\nins AS (\n    INSERT INTO ")))))
-    let c9: Utf8<0, 8192> = cat_u8192(c8, cat_u8192(t, " (key, present, value, version, epoch, updated_at)\n    SELECT $1, TRUE, $2, 1, $5, clock_timestamp()\n    WHERE NOT EXISTS (SELECT 1 FROM cur)\n      AND $4 = ''\n      AND $3 = 0\n    ON CONFLICT (key) DO NOTHING\n    RETURNING key, value, version, epoch, updated_at\n)\nSELECT 'ok'::text AS status, key, value, version, epoch, updated_at FROM upd\nUNION ALL\nSELECT 'ok'::text AS status, key, value, version, epoch, updated_at FROM ins\nUNION ALL\nSELECT chk.status, NULL::text, NULL::bytea, NULL::bigint, NULL::bigint, NULL::timestamptz\nFROM chk\nWHERE chk.status <> 'ok'\nUNION ALL\nSELECT\n    CASE\n        WHEN $4 <> '' THEN 'invalid_lease'\n        ELSE 'cas_mismatch'\n    END AS status,\n    NULL::text, NULL::bytea, NULL::bigint, NULL::bigint, NULL::timestamptz\nWHERE NOT EXISTS (SELECT 1 FROM cur)\n  AND NOT EXISTS (SELECT 1 FROM ins)"))
-
-    let f1: Utf8<0, 8192> = cat_u8192("INSERT INTO ", t)
-    let f2: Utf8<0, 8192> = cat_u8192(f1, " (key, present, value, version, epoch, updated_at, lease_owner, lease_token, lease_exp)\nVALUES (\n    $1,\n    FALSE,\n    NULL,\n    0,\n    GREATEST(1::bigint, $4::bigint),\n    clock_timestamp(),\n    $2,\n    $3,\n    clock_timestamp() + ($5::bigint * INTERVAL '1 microsecond')\n)\nON CONFLICT (key) DO UPDATE\nSET\n    epoch       = GREATEST(")
-    let f3: Utf8<0, 8192> = cat_u8192(f2, cat_u8192(t, ".epoch + 1, $4::bigint),\n    lease_owner = EXCLUDED.lease_owner,\n    lease_token = EXCLUDED.lease_token,\n    lease_exp   = EXCLUDED.lease_exp\nWHERE "))
-    let fence_sql: Utf8<0, 8192> = cat_u8192(f3, cat_u8192(t, ".epoch < 9223372036854775807\nRETURNING key, lease_owner, epoch, lease_token, lease_exp"))
-
+pure fn pg_sql_err(msg: Utf8<0, 256>) -> PgSqlSetOut
     PgSqlSetOut {
-        ddl_sql: ddl,
-        get_sql: get_sql,
-        batch_get_prefix: batch_pfx,
-        cas_sql: c9,
-        fence_sql: fence_sql
+        ok: false,
+        err_msg: msg,
+        ddl_sql: "",
+        get_sql: "",
+        batch_get_prefix: "",
+        cas_sql: "",
+        fence_sql: ""
     }
+end
+
+export pure fn pg_build_sqls(t: Utf8<0, 4096>) -> PgSqlSetOut
+    if t.byte_len() == 0u64 then
+        pg_sql_err("pg: empty table identifier")
+    else
+        let ddl0: (Bool, Utf8<0, 8192>) = try_cat_u8192(true, "CREATE TABLE IF NOT EXISTS ", t)
+        let ddl: (Bool, Utf8<0, 8192>) = try_cat_u8192(ddl0.0, ddl0.1, " (\n    key         TEXT PRIMARY KEY,\n    present     BOOLEAN NOT NULL DEFAULT FALSE,\n    value       BYTEA,\n    version     BIGINT NOT NULL DEFAULT 0,\n    epoch       BIGINT NOT NULL DEFAULT 0,\n    updated_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),\n    lease_owner TEXT,\n    lease_token TEXT,\n    lease_exp   TIMESTAMPTZ\n)")
+        let get0: (Bool, Utf8<0, 8192>) = try_cat_u8192(true, "SELECT key, value, version, epoch, updated_at FROM ", t)
+        let get_sql: (Bool, Utf8<0, 8192>) = try_cat_u8192(get0.0, get0.1, " WHERE key = $1 AND present = TRUE")
+        let batch_pfx: (Bool, Utf8<0, 8192>) = try_cat_u8192(get0.0, get0.1, " WHERE present = TRUE AND key IN (")
+
+        let c1: (Bool, Utf8<0, 8192>) = try_cat_u8192(true, "WITH\ncur AS (\n    SELECT key, present, version, epoch, updated_at, lease_token, lease_exp\n    FROM ", t)
+        let c2: (Bool, Utf8<0, 8192>) = try_cat_u8192(c1.0, c1.1, "\n    WHERE key = $1\n    FOR UPDATE\n),\nchk AS (\n    SELECT\n        CASE\n            WHEN $5 > 0 AND $5 < cur.epoch THEN 'fenced'\n            WHEN $5 = 0 AND $4 = '' AND cur.epoch > 0 THEN 'fenced'\n            WHEN cur.lease_token IS NOT NULL AND ($4 = '' OR $4 <> cur.lease_token) THEN 'invalid_lease'\n            WHEN cur.lease_token IS NOT NULL AND clock_timestamp() >= cur.lease_exp THEN 'invalid_lease'\n            WHEN cur.lease_token IS NOT NULL AND $5 > 0 AND $5 <> cur.epoch THEN 'invalid_lease'\n            WHEN cur.lease_token IS NULL AND $4 <> '' THEN 'invalid_lease'\n            WHEN (CASE WHEN cur.present THEN cur.version ELSE 0::bigint END) <> $3 THEN 'cas_mismatch'\n            WHEN cur.present AND cur.version >= 9223372036854775807 THEN 'cas_mismatch'\n            ELSE 'ok'\n        END AS status,\n        CASE\n            WHEN cur.lease_token IS NOT NULL THEN cur.epoch\n            WHEN $5 > 0 THEN $5\n            ELSE cur.epoch\n        END AS next_epoch,\n        CASE WHEN cur.present THEN cur.version ELSE 0::bigint END AS curr_ver,\n        cur.updated_at AS prev_updated_at\n    FROM cur\n),\nupd AS (\n    UPDATE ")
+        let c3: (Bool, Utf8<0, 8192>) = try_cat_u8192(c2.0, c2.1, t)
+        let c4: (Bool, Utf8<0, 8192>) = try_cat_u8192(c3.0, c3.1, "\n    SET\n        present    = TRUE,\n        value      = $2,\n        version    = chk.curr_ver + 1,\n        epoch      = chk.next_epoch,\n        updated_at = GREATEST(clock_timestamp(), chk.prev_updated_at)\n    FROM chk\n    WHERE ")
+        let c5: (Bool, Utf8<0, 8192>) = try_cat_u8192(c4.0, c4.1, t)
+        let c6: (Bool, Utf8<0, 8192>) = try_cat_u8192(c5.0, c5.1, ".key = $1\n      AND chk.status = 'ok'\n    RETURNING ")
+        let c7: (Bool, Utf8<0, 8192>) = try_cat_u8192(c6.0, c6.1, t)
+        let c8: (Bool, Utf8<0, 8192>) = try_cat_u8192(c7.0, c7.1, ".key, ")
+        let c9: (Bool, Utf8<0, 8192>) = try_cat_u8192(c8.0, c8.1, t)
+        let c10: (Bool, Utf8<0, 8192>) = try_cat_u8192(c9.0, c9.1, ".value, ")
+        let c11: (Bool, Utf8<0, 8192>) = try_cat_u8192(c10.0, c10.1, t)
+        let c12: (Bool, Utf8<0, 8192>) = try_cat_u8192(c11.0, c11.1, ".version, ")
+        let c13: (Bool, Utf8<0, 8192>) = try_cat_u8192(c12.0, c12.1, t)
+        let c14: (Bool, Utf8<0, 8192>) = try_cat_u8192(c13.0, c13.1, ".epoch, ")
+        let c15: (Bool, Utf8<0, 8192>) = try_cat_u8192(c14.0, c14.1, t)
+        let c16: (Bool, Utf8<0, 8192>) = try_cat_u8192(c15.0, c15.1, ".updated_at\n),\nins AS (\n    INSERT INTO ")
+        let c17: (Bool, Utf8<0, 8192>) = try_cat_u8192(c16.0, c16.1, t)
+        let cas_sql: (Bool, Utf8<0, 8192>) = try_cat_u8192(c17.0, c17.1, " (key, present, value, version, epoch, updated_at)\n    SELECT $1, TRUE, $2, 1, $5, clock_timestamp()\n    WHERE NOT EXISTS (SELECT 1 FROM cur)\n      AND $4 = ''\n      AND $3 = 0\n    ON CONFLICT (key) DO NOTHING\n    RETURNING key, value, version, epoch, updated_at\n)\nSELECT 'ok'::text AS status, key, value, version, epoch, updated_at FROM upd\nUNION ALL\nSELECT 'ok'::text AS status, key, value, version, epoch, updated_at FROM ins\nUNION ALL\nSELECT chk.status, NULL::text, NULL::bytea, NULL::bigint, NULL::bigint, NULL::timestamptz\nFROM chk\nWHERE chk.status <> 'ok'\nUNION ALL\nSELECT\n    CASE\n        WHEN $4 <> '' THEN 'invalid_lease'\n        ELSE 'cas_mismatch'\n    END AS status,\n    NULL::text, NULL::bytea, NULL::bigint, NULL::bigint, NULL::timestamptz\nWHERE NOT EXISTS (SELECT 1 FROM cur)\n  AND NOT EXISTS (SELECT 1 FROM ins)")
+
+        let f1: (Bool, Utf8<0, 8192>) = try_cat_u8192(true, "INSERT INTO ", t)
+        let f2: (Bool, Utf8<0, 8192>) = try_cat_u8192(f1.0, f1.1, " (key, present, value, version, epoch, updated_at, lease_owner, lease_token, lease_exp)\nVALUES (\n    $1,\n    FALSE,\n    NULL,\n    0,\n    GREATEST(1::bigint, $4::bigint),\n    clock_timestamp(),\n    $2,\n    $3,\n    clock_timestamp() + ($5::bigint * INTERVAL '1 microsecond')\n)\nON CONFLICT (key) DO UPDATE\nSET\n    epoch       = GREATEST(")
+        let f3: (Bool, Utf8<0, 8192>) = try_cat_u8192(f2.0, f2.1, t)
+        let f4: (Bool, Utf8<0, 8192>) = try_cat_u8192(f3.0, f3.1, ".epoch + 1, $4::bigint),\n    lease_owner = EXCLUDED.lease_owner,\n    lease_token = EXCLUDED.lease_token,\n    lease_exp   = EXCLUDED.lease_exp\nWHERE ")
+        let f5: (Bool, Utf8<0, 8192>) = try_cat_u8192(f4.0, f4.1, t)
+        let fence_sql: (Bool, Utf8<0, 8192>) = try_cat_u8192(f5.0, f5.1, ".epoch < 9223372036854775807\nRETURNING key, lease_owner, epoch, lease_token, lease_exp")
+
+        if !(ddl.0 && get_sql.0 && batch_pfx.0 && cas_sql.0 && fence_sql.0) then
+            pg_sql_err("pg: generated SQL exceeds max length")
+        else
+            PgSqlSetOut {
+                ok: true,
+                err_msg: "",
+                ddl_sql: ddl.1,
+                get_sql: get_sql.1,
+                batch_get_prefix: batch_pfx.1,
+                cas_sql: cas_sql.1,
+                fence_sql: fence_sql.1
+            }
+        end
+    end
 end
 
 # ---------------------------------------------------------------------------
@@ -1611,20 +1780,24 @@ export pure fn spec_wal_and_rpc_suite() -> Bool
         op: 1u8, flags: 0u8, seq: 7u64, epoch: 3u64, entry_version: 2u64, expires_at: -123i64,
         key_len: 2u64, val_len: 4u64, owner_len: 1u64, token_len: 0u64, max_payload: 64i64
     })
-    let w_hdr60: Bytes<0, 134217728> = cat_bytes(w_enc.header56, b"\x00\x00\x00\x00")
+    let w_hdr60_r: (Bool, Bytes<0, 134217728>) = try_cat_bytes(true, w_enc.header56, b"\x00\x00\x00\x00")
+    let w_hdr60: Bytes<0, 134217728> = w_hdr60_r.1
     let w_dec_ok: WalHeaderDecodeOut = decode_wal_header(w_hdr60, 71i64, 64i64, 0u32)
     let w_dec_torn: WalHeaderDecodeOut = decode_wal_header(w_hdr60, 70i64, 64i64, 0u32)
-    let w_bad_magic: WalHeaderDecodeOut = decode_wal_header(cat_bytes(b"BAD!", slice_bytes(w_hdr60, 4u64, 60u64)), 71i64, 64i64, 0u32)
+    let w_tail56: (Bool, Bytes<0, 134217728>) = try_slice_bytes(w_hdr60, 4u64, 60u64)
+    let w_bad_hdr: (Bool, Bytes<0, 134217728>) = try_cat_bytes(w_tail56.0, b"BAD!", w_tail56.1)
+    let w_bad_magic: WalHeaderDecodeOut = decode_wal_header(w_bad_hdr.1, 71i64, 64i64, 0u32)
     let w_rep_ok: WalReplayValidateOut = validate_wal_replay_record(1u8, 6u64, 7u64, 3u64, 2u64, 2u64)
     let w_rep_bad: WalReplayValidateOut = validate_wal_replay_record(1u8, 7u64, 7u64, 3u64, 2u64, 2u64)
 
     let r_enc: RpcHeaderEncodeOut = encode_rpc_header(4u8, 1u8, 2u8, 99u64, -500i64, 12u64, 64i64)
     let r_dec: RpcHeaderDecodeOut = decode_rpc_header(r_enc.header28, 64i64)
     let r_over: RpcHeaderEncodeOut = encode_rpc_header(4u8, 0u8, 0u8, 1u64, 0i64, 65u64, 64i64)
-    let cas_wire: Bytes<0, 134217728> = encode_rpc_cas_req(b"k1", 5u64, true, b"", b"tok", 9u64)
-    let cas_dec: RpcCasReqOut = decode_rpc_cas_req(cas_wire)
-    let ent_wire: Bytes<0, 134217728> = encode_rpc_entry(b"k1", false, b"", 3u64, 9u64, true, 1700000000i64, 42i64)
-    let ent_dec: RpcEntryAtOut = decode_rpc_entry_at(ent_wire, 0u64, true)
+    let cas_wire: RpcBytesOut = encode_rpc_cas_req(b"k1", 5u64, true, b"", b"tok", 9u64, 64i64)
+    let cas_over: RpcBytesOut = encode_rpc_cas_req(b"k1", 5u64, false, b"0123456789", b"tok", 9u64, 32i64)
+    let cas_dec: RpcCasReqOut = decode_rpc_cas_req(cas_wire.data)
+    let ent_wire: RpcBytesOut = encode_rpc_entry(b"k1", false, b"", 3u64, 9u64, true, 1700000000i64, 42i64, 64i64)
+    let ent_dec: RpcEntryAtOut = decode_rpc_entry_at(ent_wire.data, 0u64, true)
     let pg_id: PgIdentOut = pg_quote_table_ident(b"public.cas\"tbl")
     let pg_bad: PgIdentOut = pg_quote_table_ident(b"a.b.c")
 
@@ -1652,19 +1825,23 @@ export pure fn spec_wal_and_rpc_suite() -> Bool
         lease_has_expiry: true, now_sec: 100i64, now_nsec: 501i64, exp_sec: 100i64, exp_nsec: 500i64,
         curr_seq: 10u64, val_is_nil: false
     })
-    let r_lease_err: RpcLeaseOut = decode_rpc_lease(cat_bytes(encode_rpc_lease(b"k", b"o", 1u64, b"t", false, 0i64, 0i64), b"\x00"))
-    let r_fence_err: RpcFenceReqOut = decode_rpc_fence_req(cat_bytes(encode_rpc_fence_req(b"k", b"o", 1u64, 10i64), b"\x00"))
+    let r_lease_enc: RpcBytesOut = encode_rpc_lease(b"k", b"o", 1u64, b"t", false, 0i64, 0i64, 64i64)
+    let r_lease_pad: (Bool, Bytes<0, 134217728>) = try_cat_bytes(r_lease_enc.ok, r_lease_enc.data, b"\x00")
+    let r_lease_err: RpcLeaseOut = decode_rpc_lease(r_lease_pad.1)
+    let r_fence_enc: RpcBytesOut = encode_rpc_fence_req(b"k", b"o", 1u64, 10i64, 64i64)
+    let r_fence_pad: (Bool, Bytes<0, 134217728>) = try_cat_bytes(r_fence_enc.ok, r_fence_enc.data, b"\x00")
+    let r_fence_err: RpcFenceReqOut = decode_rpc_fence_req(r_fence_pad.1)
     let r_batch_err: RpcBatchHeaderOut = decode_rpc_batch_header(b"\x00\x00\x00\x02\x00\x01", 4u64)
 
     let ok1: Bool = w_enc.ok && w_enc.total_len == 71u64 && w_dec_ok.ok && !w_dec_ok.torn_tail && w_dec_ok.expires_at == -123i64 && w_dec_ok.seq == 7u64
     let ok2: Bool = w_dec_torn.ok && w_dec_torn.torn_tail && !w_bad_magic.ok && str_eq(w_bad_magic.err_kind, "bad_magic") && w_rep_ok.ok && !w_rep_bad.ok
     let ok3: Bool = r_enc.ok && r_dec.ok && r_dec.is_response && r_dec.request_id == 99u64 && r_dec.deadline_ns == -500i64 && r_dec.payload_len == 12u64 && !r_over.ok
-    let ok4: Bool = cas_dec.ok && cas_dec.val_is_nil && cas_dec.expected_version == 5u64 && cas_dec.fence_epoch == 9u64
-    let ok5: Bool = ent_dec.ok && !ent_dec.val_is_nil && ent_dec.val.len() == 0u64 && ent_dec.has_time && ent_dec.unix_sec == 1700000000i64
+    let ok4: Bool = cas_wire.ok && !cas_over.ok && cas_dec.ok && cas_dec.val_is_nil && cas_dec.expected_version == 5u64 && cas_dec.fence_epoch == 9u64
+    let ok5: Bool = ent_wire.ok && ent_dec.ok && !ent_dec.val_is_nil && ent_dec.val.len() == 0u64 && ent_dec.has_time && ent_dec.unix_sec == 1700000000i64
     let ok6: Bool = pg_id.ok && str_eq(pg_id.ident, "\"public\".\"cas\"\"tbl\"") && !pg_bad.ok
     let ok7: Bool = !w_bad_op.ok && !w_bad_flags.ok && !w_bad_size.ok
     let ok8: Bool = w_del_ok.ok && w_del_ok.op == 2u8 && w_del_ok.flags == 1u8 && w_del_ok.next_version == 0u64 && w_del_ok.use_lease_owner && !w_exp_gt.ok && w_exp_gt.err_code == 10i64
-    let ok9: Bool = !r_lease_err.ok && !r_fence_err.ok && !r_batch_err.ok
+    let ok9: Bool = r_lease_enc.ok && !r_lease_err.ok && r_fence_enc.ok && !r_fence_err.ok && !r_batch_err.ok
     ok1 && ok2 && ok3 && ok4 && ok5 && ok6 && ok7 && ok8 && ok9
 end
 
@@ -1685,7 +1862,13 @@ export pure fn spec_pg_and_status_suite() -> Bool
     let p1: Bool = pg_is_fatal_severity(b"fatal", b"") && !pg_is_fatal_severity(b"ERROR", b"ERROR")
     let p2: Bool = pg_map_cas_status(b"ok") == 0i64 && pg_map_cas_status(b"fenced") == 3i64
     let p3: Bool = pg_check_batch_unique_count(32767i64) && !pg_check_batch_unique_count(32768i64)
-    s1 && s2 && s3 && s4 && p1 && p2 && p3
+    let p4_ok: PgPoolConfigOut = pg_validate_pool_config(true, false, 0i64, 0i64, 1024i64, "")
+    let p4_bad_ssl: PgPoolConfigOut = pg_validate_pool_config(true, false, 0i64, 0i64, 1024i64, "bogus")
+    let p5_sql: PgSqlSetOut = pg_build_sqls("\"cas_entries\"")
+    let p5_empty: PgSqlSetOut = pg_build_sqls("")
+    let p4: Bool = p4_ok.ok && str_eq(p4_ok.ssl_mode, "prefer") && !p4_bad_ssl.ok && p4_bad_ssl.err_code == 3i64
+    let p5: Bool = p5_sql.ok && !p5_empty.ok
+    s1 && s2 && s3 && s4 && p1 && p2 && p3 && p4 && p5
 end
 
 export pure fn spec_cas_entry(x: Int64) -> Bool

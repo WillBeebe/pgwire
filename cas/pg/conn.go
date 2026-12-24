@@ -93,7 +93,7 @@ type connPool struct {
 }
 
 func newConnPool(cfg Config) (*connPool, error) {
-	v := faricas.PgValidatePoolConfig(
+	v, err := faricas.TryPgValidatePoolConfig(
 		cfg.Addr != "",
 		cfg.DialContext != nil,
 		int64(cfg.MaxConns),
@@ -101,7 +101,13 @@ func newConnPool(cfg Config) (*connPool, error) {
 		int64(wire.DefaultMaxFrameSize),
 		string(cfg.SSLMode),
 	)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %q", auth.ErrInvalidSSLMode, cfg.SSLMode)
+	}
 	if !v.Ok {
+		if v.ErrCode == 3 {
+			return nil, fmt.Errorf("%w: %q", auth.ErrInvalidSSLMode, cfg.SSLMode)
+		}
 		return nil, errors.New(v.ErrMsg)
 	}
 	cfg.MaxConns = int(v.MaxConns)

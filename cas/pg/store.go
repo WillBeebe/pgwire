@@ -68,6 +68,14 @@ func Open(ctx context.Context, cfg Config) (*Store, error) {
 	}
 	tableIdent := identOut.Ident
 
+	sqls, err := faricas.TryPgBuildSqls(tableIdent)
+	if err != nil {
+		return nil, fmt.Errorf("pg: build sql: %w", err)
+	}
+	if !sqls.Ok {
+		return nil, errors.New(sqls.ErrMsg)
+	}
+
 	pool, err := newConnPool(cfg)
 	if err != nil {
 		return nil, err
@@ -81,12 +89,6 @@ func Open(ctx context.Context, cfg Config) (*Store, error) {
 		return nil, err
 	}
 	pool.release(c, false)
-
-	sqls, err := faricas.TryPgBuildSqls(tableIdent)
-	if err != nil {
-		_ = pool.close()
-		return nil, fmt.Errorf("pg: build sql: %w", err)
-	}
 
 	return &Store{
 		pool:           pool,
