@@ -4,12 +4,13 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"time"
+
+	"github.com/WillBeebe/pgwire/auth/internal/fariauth"
 )
 
 // SSLRequestCode is the PostgreSQL v3 protocol code for SSL negotiation:
@@ -45,10 +46,10 @@ var (
 
 // EncodeSSLRequest returns the 8-byte PostgreSQL v3 SSLRequest packet.
 func EncodeSSLRequest() []byte {
-	pkt := make([]byte, 8)
-	binary.BigEndian.PutUint32(pkt[0:4], 8)
-	binary.BigEndian.PutUint32(pkt[4:8], SSLRequestCode)
-	return pkt
+	pkt := fariauth.EncodeSslRequest()
+	out := make([]byte, len(pkt))
+	copy(out, pkt)
+	return out
 }
 
 // SendSSLRequest sends the PostgreSQL SSLRequest packet on conn and reads the
@@ -80,8 +81,7 @@ func SendSSLRequest(ctx context.Context, conn net.Conn) (bool, error) {
 		}
 	}()
 
-	pkt := EncodeSSLRequest()
-	if err := writeFull(conn, pkt); err != nil {
+	if err := writeFull(conn, EncodeSSLRequest()); err != nil {
 		if ctx.Err() != nil {
 			return false, ctx.Err()
 		}
@@ -96,14 +96,11 @@ func SendSSLRequest(ctx context.Context, conn net.Conn) (bool, error) {
 		return false, fmt.Errorf("auth: read SSLRequest response: %w", err)
 	}
 
-	switch resp[0] {
-	case 'S':
-		return true, nil
-	case 'N':
-		return false, nil
-	default:
-		return false, fmt.Errorf("%w: 0x%02x", ErrInvalidSSLResponse, resp[0])
+	parsed := fariauth.ParseSslResponse(resp[0])
+	if !parsed.Ok {
+		return false, mapFariAuthErr(parsed.Err, "", fmt.Sprintf("0x%02x", resp[0]))
 	}
+	return parsed.Val, nil
 }
 
 // UpgradeTLS sends a PostgreSQL SSLRequest on conn and upgrades it via crypto/tls.
@@ -126,41 +123,33 @@ func NegotiateTLS(ctx context.Context, conn net.Conn, mode SSLMode, cfg *tls.Con
 	if conn == nil {
 		return nil, errors.New("auth: nil connection")
 	}
-	if mode == "" {
-		mode = SSLPrefer
-	}
 
-	switch mode {
-	case SSLDisable, SSLAllow:
-		return conn, nil
-	case SSLPrefer, SSLRequire, SSLVerifyCA, SSLVerifyFull:
-	default:
+	pol, err := fariauth.TryResolveSslModeAction(string(mode))
+	if err != nil || pol.Err.Tag == "AuthInvalidSSLMode" {
 		return nil, fmt.Errorf("%w: %q", ErrInvalidSSLMode, mode)
+	}
+	if pol.Action.Tag == "TLSActionPlaintext" {
+		return conn, nil
 	}
 
 	supported, err := SendSSLRequest(ctx, conn)
 	if err != nil {
 		return nil, err
 	}
-	if !supported {
-		if mode == SSLPrefer {
-			return conn, nil
-		}
-		return nil, ErrSSLNotSupported
-	}
 
 	tlsCfg := cloneTLSConfig(cfg)
-	switch mode {
-	case SSLPrefer, SSLRequire:
-		// Match PostgreSQL prefer/require semantics unless the caller explicitly
-		// supplied verification settings in cfg.
-		if !hasCallerVerification(tlsCfg) {
-			tlsCfg.InsecureSkipVerify = true
-		}
-	case SSLVerifyCA:
+	dec := fariauth.DecideSslUpgrade(string(mode), supported, hasCallerVerification(tlsCfg), tlsCfg.ServerName != "", tlsCfg.InsecureSkipVerify)
+	if err := mapFariAuthErr(dec.Err, "", string(mode)); err != nil {
+		return nil, err
+	}
+	if !dec.UseTls {
+		return conn, nil
+	}
+
+	tlsCfg.InsecureSkipVerify = dec.InsecureSkipVerify
+	if dec.VerifyCaChain {
 		roots := tlsCfg.RootCAs
 		callerVerify := tlsCfg.VerifyConnection
-		tlsCfg.InsecureSkipVerify = true
 		tlsCfg.VerifyConnection = func(cs tls.ConnectionState) error {
 			if err := verifyCACertChain(cs, roots); err != nil {
 				return err
@@ -169,11 +158,6 @@ func NegotiateTLS(ctx context.Context, conn net.Conn, mode SSLMode, cfg *tls.Con
 				return callerVerify(cs)
 			}
 			return nil
-		}
-	case SSLVerifyFull:
-		tlsCfg.InsecureSkipVerify = false
-		if tlsCfg.ServerName == "" {
-			return nil, errors.New("auth: verify-full requires ServerName in tls.Config")
 		}
 	}
 
@@ -199,9 +183,7 @@ func cloneTLSConfig(cfg *tls.Config) *tls.Config {
 	} else {
 		cloned = cfg.Clone()
 	}
-	if cloned.MinVersion == 0 {
-		cloned.MinVersion = tls.VersionTLS12
-	}
+	cloned.MinVersion = fariauth.EffectiveTlsMinVersion(cloned.MinVersion)
 	return cloned
 }
 

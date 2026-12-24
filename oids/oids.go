@@ -1,9 +1,6 @@
 package oids
 
-import (
-	"fmt"
-	"strings"
-)
+import "github.com/WillBeebe/pgwire/oids/internal/farioids"
 
 // OID represents a PostgreSQL object identifier (type OID).
 type OID uint32
@@ -42,77 +39,12 @@ func (f Format) Int16() int16 {
 
 // Valid reports whether f is a recognized PostgreSQL wire format (FormatText or FormatBinary).
 func (f Format) Valid() bool {
-	return f == FormatText || f == FormatBinary
+	return farioids.IsValidFormat(int16(f))
 }
 
 // String returns a human-readable representation of f.
 func (f Format) String() string {
-	switch f {
-	case FormatText:
-		return "text"
-	case FormatBinary:
-		return "binary"
-	default:
-		return fmt.Sprintf("format(%d)", f)
-	}
-}
-
-var oidNames = map[OID]string{
-	Bool:        "bool",
-	Bytea:       "bytea",
-	Int8:        "int8",
-	Int2:        "int2",
-	Int4:        "int4",
-	Text:        "text",
-	Oid:         "oid",
-	Float4:      "float4",
-	Float8:      "float8",
-	Varchar:     "varchar",
-	Timestamp:   "timestamp",
-	Timestamptz: "timestamptz",
-	UUID:        "uuid",
-}
-
-var nameToOID = map[string]OID{
-	"bool":                        Bool,
-	"boolean":                     Bool,
-	"bytea":                       Bytea,
-	"int8":                        Int8,
-	"bigint":                      Int8,
-	"int2":                        Int2,
-	"smallint":                    Int2,
-	"int4":                        Int4,
-	"int":                         Int4,
-	"integer":                     Int4,
-	"text":                        Text,
-	"oid":                         Oid,
-	"float4":                      Float4,
-	"real":                        Float4,
-	"float8":                      Float8,
-	"double precision":            Float8,
-	"varchar":                     Varchar,
-	"character varying":           Varchar,
-	"timestamp":                   Timestamp,
-	"timestamp without time zone": Timestamp,
-	"timestamptz":                 Timestamptz,
-	"timestamp with time zone":    Timestamptz,
-	"uuid":                        UUID,
-}
-
-var knownOIDs = []OID{
-	Bool,
-	Bytea,
-	Int8,
-	Int2,
-	Int4,
-	Text,
-	Oid,
-	Float4,
-	Float8,
-	Varchar,
-	Timestamp,
-	Timestamptz,
-	UUID,
+	return farioids.FormatName(int16(f))
 }
 
 // Uint32 returns the underlying uint32 value of o.
@@ -122,10 +54,7 @@ func (o OID) Uint32() uint32 {
 
 // Name returns the canonical PostgreSQL type name for o, or "oid(<n>)" if unknown.
 func (o OID) Name() string {
-	if name, ok := oidNames[o]; ok {
-		return name
-	}
-	return fmt.Sprintf("oid(%d)", o)
+	return farioids.OidName(uint32(o))
 }
 
 // String implements fmt.Stringer.
@@ -135,8 +64,7 @@ func (o OID) String() string {
 
 // IsKnown reports whether o is one of the built-in PostgreSQL OIDs supported by this package.
 func (o OID) IsKnown() bool {
-	_, ok := oidNames[o]
-	return ok
+	return farioids.IsKnownOid(uint32(o))
 }
 
 // Name returns the canonical PostgreSQL type name for oid.
@@ -146,13 +74,22 @@ func Name(oid OID) string {
 
 // LookupName resolves a PostgreSQL type name or SQL alias (case-insensitive) to its OID.
 func LookupName(name string) (OID, bool) {
-	oid, ok := nameToOID[strings.ToLower(strings.TrimSpace(name))]
-	return oid, ok
+	if len(name) > 1024 {
+		return 0, false
+	}
+	opt, err := farioids.TryLookupOidName(name)
+	if err != nil || !opt.Some {
+		return 0, false
+	}
+	return OID(opt.Val), true
 }
 
 // All returns a fresh slice containing all built-in OIDs in ascending numerical order.
 func All() []OID {
-	out := make([]OID, len(knownOIDs))
-	copy(out, knownOIDs)
+	raw := farioids.AllKnownOids()
+	out := make([]OID, len(raw))
+	for i, id := range raw {
+		out[i] = OID(id)
+	}
 	return out
 }

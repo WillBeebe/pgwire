@@ -8,8 +8,8 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
-	"strconv"
-	"strings"
+
+	"github.com/WillBeebe/pgwire/auth/internal/fariauth"
 )
 
 const (
@@ -22,8 +22,6 @@ const (
 	DefaultMaxSCRAMIterations = 2_000_000
 
 	scramClientNonceBytes = 24
-	scramGS2Header        = "n,,"
-	scramGS2HeaderBase64  = "biws"
 )
 
 var (
@@ -58,16 +56,44 @@ func (e *SCRAMServerError) Is(target error) bool {
 	return target == ErrSCRAMServerError
 }
 
-type scramState uint8
-
-const (
-	scramStateUninitialized scramState = iota
-	scramStateInit
-	scramStateFirstSent
-	scramStateFinalSent
-	scramStateDone
-	scramStateFailed
-)
+func mapFariAuthErr(e fariauth.AuthErr, serverReason, ctx string) error {
+	switch e.Tag {
+	case "AuthOk":
+		return nil
+	case "AuthInvalidPBKDF2Params":
+		return fmt.Errorf("%w: %s", ErrInvalidPBKDF2Params, ctx)
+	case "AuthInvalidUTF8":
+		return ErrInvalidUTF8
+	case "AuthProhibitedCharacter":
+		return fmt.Errorf("%w: %s", ErrProhibitedCharacter, ctx)
+	case "AuthInvalidSCRAMState":
+		return ErrInvalidSCRAMState
+	case "AuthInvalidServerMessage":
+		return fmt.Errorf("%w: %s", ErrInvalidServerMessage, ctx)
+	case "AuthInvalidNonce":
+		return fmt.Errorf("%w: %s", ErrInvalidNonce, ctx)
+	case "AuthInvalidSalt":
+		return fmt.Errorf("%w: %s", ErrInvalidSalt, ctx)
+	case "AuthInvalidIterations":
+		return fmt.Errorf("%w: %s", ErrInvalidIterations, ctx)
+	case "AuthInvalidServerSignature":
+		return ErrInvalidServerSignature
+	case "AuthUnsupportedExtension":
+		return ErrUnsupportedExtension
+	case "AuthSCRAMServerError":
+		return &SCRAMServerError{Reason: serverReason}
+	case "AuthSSLNotSupported":
+		return ErrSSLNotSupported
+	case "AuthInvalidSSLMode":
+		return fmt.Errorf("%w: %q", ErrInvalidSSLMode, ctx)
+	case "AuthInvalidSSLResponse":
+		return fmt.Errorf("%w: %s", ErrInvalidSSLResponse, ctx)
+	case "AuthMissingServerName":
+		return errors.New("auth: verify-full requires ServerName in tls.Config")
+	default:
+		return fmt.Errorf("%w: %s", ErrInvalidServerMessage, e.Tag)
+	}
+}
 
 // SCRAMOption configures a SCRAMClient.
 type SCRAMOption func(*scramOptions)
@@ -105,7 +131,7 @@ func WithMaxIterations(max int) SCRAMOption {
 // A SCRAMClient instance represents one authentication handshake and is not safe
 // for concurrent use without external synchronization.
 type SCRAMClient struct {
-	state           scramState
+	state           fariauth.SCRAMState
 	escapedUser     string
 	password        string
 	clientNonce     string
@@ -128,8 +154,12 @@ func NewSCRAMClient(username, password string, opts ...SCRAMOption) (*SCRAMClien
 			opt(&cfg)
 		}
 	}
-	if cfg.minIterations < 1 || cfg.maxIterations < cfg.minIterations {
-		return nil, fmt.Errorf("%w: min=%d max=%d", ErrInvalidIterations, cfg.minIterations, cfg.maxIterations)
+	optErr, err := fariauth.TryValidateScramOptions(int64(cfg.minIterations), int64(cfg.maxIterations), cfg.nonceSet, cfg.nonce)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrInvalidNonce, err)
+	}
+	if mapped := mapFariAuthErr(optErr, "", fmt.Sprintf("min=%d max=%d", cfg.minIterations, cfg.maxIterations)); mapped != nil {
+		return nil, mapped
 	}
 
 	escapedUser, err := EscapeSASLName(username)
@@ -142,11 +172,7 @@ func NewSCRAMClient(username, password string, opts ...SCRAMOption) (*SCRAMClien
 	}
 
 	nonce := cfg.nonce
-	if cfg.nonceSet {
-		if !isValidSCRAMNonce(nonce) {
-			return nil, fmt.Errorf("%w: invalid client nonce", ErrInvalidNonce)
-		}
-	} else {
+	if !cfg.nonceSet {
 		nonce, err = generateSCRAMNonce()
 		if err != nil {
 			return nil, err
@@ -154,7 +180,7 @@ func NewSCRAMClient(username, password string, opts ...SCRAMOption) (*SCRAMClien
 	}
 
 	return &SCRAMClient{
-		state:         scramStateInit,
+		state:         fariauth.SCRAMState_ScramInit(),
 		escapedUser:   escapedUser,
 		password:      preppedPass,
 		clientNonce:   nonce,
@@ -165,71 +191,53 @@ func NewSCRAMClient(username, password string, opts ...SCRAMOption) (*SCRAMClien
 
 // ClientFirst builds and returns the RFC 5802 client-first-message.
 func (c *SCRAMClient) ClientFirst() (string, error) {
-	if c == nil || c.state != scramStateInit {
+	if c == nil {
 		return "", ErrInvalidSCRAMState
 	}
-	c.clientFirstBare = "n=" + c.escapedUser + ",r=" + c.clientNonce
-	c.state = scramStateFirstSent
-	return scramGS2Header + c.clientFirstBare, nil
+	out, err := fariauth.TryScramClientFirst(c.state, c.escapedUser, c.clientNonce)
+	if err != nil {
+		return "", fmt.Errorf("%w: %v", ErrInvalidSCRAMState, err)
+	}
+	if mapped := mapFariAuthErr(out.Err, "", "client-first"); mapped != nil {
+		return "", mapped
+	}
+	c.clientFirstBare = out.ClientFirstBare
+	c.state = out.NextState
+	return out.ClientFirst, nil
 }
 
 // Step processes the server-first-message, validates nonce/salt/iterations,
 // and produces the client-final-message containing the client proof.
 func (c *SCRAMClient) Step(serverFirst string) (string, error) {
-	if c == nil || c.state != scramStateFirstSent {
+	if c == nil {
 		return "", ErrInvalidSCRAMState
 	}
-
-	attrs, err := parseSCRAMAttributes(serverFirst)
+	out, err := fariauth.TryScramParseServerFirst(
+		c.state,
+		serverFirst,
+		c.clientNonce,
+		c.clientFirstBare,
+		int64(c.minIterations),
+		int64(c.maxIterations),
+	)
 	if err != nil {
-		c.state = scramStateFailed
-		return "", err
+		c.state = fariauth.SCRAMState_ScramFailed()
+		return "", fmt.Errorf("%w: %v", ErrInvalidServerMessage, err)
+	}
+	if mapped := mapFariAuthErr(out.Err, "", serverFirst); mapped != nil {
+		c.state = out.NextState
+		return "", mapped
 	}
 
-	if _, hasM := attrs['m']; hasM {
-		c.state = scramStateFailed
-		return "", ErrUnsupportedExtension
-	}
-
-	combinedNonce, ok := attrs['r']
-	if !ok {
-		c.state = scramStateFailed
-		return "", fmt.Errorf("%w: missing nonce attribute", ErrInvalidServerMessage)
-	}
-	if !isValidSCRAMNonce(combinedNonce) {
-		c.state = scramStateFailed
-		return "", fmt.Errorf("%w: invalid server nonce characters", ErrInvalidNonce)
-	}
-	if !strings.HasPrefix(combinedNonce, c.clientNonce) || len(combinedNonce) <= len(c.clientNonce) {
-		c.state = scramStateFailed
-		return "", fmt.Errorf("%w: server nonce must extend client nonce", ErrInvalidNonce)
-	}
-
-	saltB64, ok := attrs['s']
-	if !ok || saltB64 == "" {
-		c.state = scramStateFailed
-		return "", fmt.Errorf("%w: missing salt attribute", ErrInvalidSalt)
-	}
-	salt, err := base64.StdEncoding.DecodeString(saltB64)
+	salt, err := base64.StdEncoding.DecodeString(out.SaltB64)
 	if err != nil || len(salt) == 0 {
-		c.state = scramStateFailed
+		c.state = fariauth.SCRAMState_ScramFailed()
 		return "", fmt.Errorf("%w: invalid base64 salt", ErrInvalidSalt)
 	}
 
-	iterStr, ok := attrs['i']
-	if !ok {
-		c.state = scramStateFailed
-		return "", fmt.Errorf("%w: missing iteration count", ErrInvalidIterations)
-	}
-	iter, err := parsePositiveDecimalInt(iterStr)
-	if err != nil || iter < c.minIterations || iter > c.maxIterations {
-		c.state = scramStateFailed
-		return "", fmt.Errorf("%w: %q outside [%d, %d]", ErrInvalidIterations, iterStr, c.minIterations, c.maxIterations)
-	}
-
-	saltedPassword, err := PBKDF2SHA256([]byte(c.password), salt, iter, sha256.Size)
+	saltedPassword, err := PBKDF2SHA256([]byte(c.password), salt, int(out.Iterations), sha256.Size)
 	if err != nil {
-		c.state = scramStateFailed
+		c.state = fariauth.SCRAMState_ScramFailed()
 		return "", err
 	}
 	defer zeroBytes(saltedPassword)
@@ -241,13 +249,11 @@ func (c *SCRAMClient) Step(serverFirst string) (string, error) {
 	storedKey := storedKeySum[:]
 	defer zeroBytes(storedKey)
 
-	clientFinalWithoutProof := "c=" + scramGS2HeaderBase64 + ",r=" + combinedNonce
-	authMessage := c.clientFirstBare + "," + serverFirst + "," + clientFinalWithoutProof
-
-	clientSignature := hmacSHA256(storedKey, []byte(authMessage))
+	clientSignature := hmacSHA256(storedKey, []byte(out.AuthMessage))
 	defer zeroBytes(clientSignature)
 
 	clientProof := make([]byte, len(clientKey))
+	defer zeroBytes(clientProof)
 	for i := range clientKey {
 		clientProof[i] = clientKey[i] ^ clientSignature[i]
 	}
@@ -255,55 +261,43 @@ func (c *SCRAMClient) Step(serverFirst string) (string, error) {
 	serverKey := hmacSHA256(saltedPassword, []byte("Server Key"))
 	defer zeroBytes(serverKey)
 
-	c.serverSignature = hmacSHA256(serverKey, []byte(authMessage))
+	c.serverSignature = hmacSHA256(serverKey, []byte(out.AuthMessage))
 	c.password = "" // clear secret once keys are derived
-	c.state = scramStateFinalSent
+	c.state = out.NextState
 
-	return clientFinalWithoutProof + ",p=" + base64.StdEncoding.EncodeToString(clientProof), nil
+	return fariauth.ScramBuildClientFinal(out.ClientFinalWithoutProof, base64.StdEncoding.EncodeToString(clientProof)), nil
 }
 
 // VerifyServerFinal validates the server-final-message using constant-time
 // comparison (crypto/subtle) against the expected ServerSignature.
 func (c *SCRAMClient) VerifyServerFinal(serverFinal string) error {
-	if c == nil || c.state != scramStateFinalSent {
+	if c == nil {
 		return ErrInvalidSCRAMState
 	}
-
-	attrs, err := parseSCRAMAttributes(serverFinal)
+	out, err := fariauth.TryScramParseServerFinal(c.state, serverFinal)
 	if err != nil {
-		c.state = scramStateFailed
-		return err
+		c.state = fariauth.SCRAMState_ScramFailed()
+		return fmt.Errorf("%w: %v", ErrInvalidServerMessage, err)
+	}
+	if mapped := mapFariAuthErr(out.Err, out.ServerErrReason, "server-final"); mapped != nil {
+		c.state = out.NextState
+		return mapped
 	}
 
-	errMsg, hasErr := attrs['e']
-	verifierB64, hasVerifier := attrs['v']
-	if hasErr && hasVerifier {
-		c.state = scramStateFailed
-		return fmt.Errorf("%w: server-final-message has both e and v", ErrInvalidServerMessage)
-	}
-	if hasErr {
-		c.state = scramStateFailed
-		return &SCRAMServerError{Reason: errMsg}
-	}
-	if !hasVerifier || verifierB64 == "" {
-		c.state = scramStateFailed
-		return fmt.Errorf("%w: missing server verifier", ErrInvalidServerMessage)
-	}
-
-	gotSig, err := base64.StdEncoding.DecodeString(verifierB64)
+	gotSig, err := base64.StdEncoding.DecodeString(out.VerifierB64)
 	if err != nil {
-		c.state = scramStateFailed
+		c.state = fariauth.SCRAMState_ScramFailed()
 		return fmt.Errorf("%w: invalid base64 server verifier", ErrInvalidServerMessage)
 	}
 
 	if len(c.serverSignature) != sha256.Size || subtle.ConstantTimeCompare(gotSig, c.serverSignature) != 1 {
-		c.state = scramStateFailed
+		c.state = fariauth.SCRAMState_ScramFailed()
 		return ErrInvalidServerSignature
 	}
 
 	zeroBytes(c.serverSignature)
 	c.serverSignature = nil
-	c.state = scramStateDone
+	c.state = fariauth.SCRAMState_ScramDone()
 	return nil
 }
 
@@ -316,56 +310,23 @@ func generateSCRAMNonce() (string, error) {
 }
 
 func isValidSCRAMNonce(nonce string) bool {
-	if len(nonce) == 0 {
-		return false
-	}
-	for i := 0; i < len(nonce); i++ {
-		b := nonce[i]
-		// RFC 5802 printable = %x21-2B / %x2D-7E (excludes comma ',' 0x2C).
-		if b < 0x21 || b > 0x7e || b == ',' {
-			return false
-		}
-	}
-	return true
+	ok, err := fariauth.TryIsValidScramNonce(nonce)
+	return err == nil && ok
 }
 
 func parseSCRAMAttributes(msg string) (map[byte]string, error) {
-	if msg == "" {
-		return nil, fmt.Errorf("%w: empty message", ErrInvalidServerMessage)
+	res, err := fariauth.TryParseScramAttributes(msg)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrInvalidServerMessage, err)
 	}
-	parts := strings.Split(msg, ",")
-	attrs := make(map[byte]string, len(parts))
-	for _, part := range parts {
-		k, v, ok := strings.Cut(part, "=")
-		if !ok || len(k) != 1 {
-			return nil, fmt.Errorf("%w: invalid attribute %q", ErrInvalidServerMessage, part)
-		}
-		key := k[0]
-		if !((key >= 'a' && key <= 'z') || (key >= 'A' && key <= 'Z')) {
-			return nil, fmt.Errorf("%w: invalid attribute key %q", ErrInvalidServerMessage, k)
-		}
-		if _, dup := attrs[key]; dup {
-			return nil, fmt.Errorf("%w: duplicate attribute %q", ErrInvalidServerMessage, k)
-		}
-		attrs[key] = v
+	if !res.Ok {
+		return nil, mapFariAuthErr(res.Err, "", msg)
+	}
+	attrs := make(map[byte]string, len(res.Val.Entries))
+	for _, ent := range res.Val.Entries {
+		attrs[ent.Key] = ent.Val
 	}
 	return attrs, nil
-}
-
-func parsePositiveDecimalInt(s string) (int, error) {
-	if len(s) == 0 || s[0] == '0' {
-		return 0, ErrInvalidIterations
-	}
-	for i := 0; i < len(s); i++ {
-		if s[i] < '0' || s[i] > '9' {
-			return 0, ErrInvalidIterations
-		}
-	}
-	v, err := strconv.Atoi(s)
-	if err != nil || v < 1 {
-		return 0, ErrInvalidIterations
-	}
-	return v, nil
 }
 
 func hmacSHA256(key, data []byte) []byte {

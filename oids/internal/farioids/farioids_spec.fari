@@ -1,0 +1,34 @@
+generator gen_oid_idx
+  kind int_range
+  output Int64
+  min_int 0
+  max_int 12
+end
+
+generator gen_i64_edge
+  kind int_range
+  output Int64
+  min_int -100000
+  max_int 100000
+end
+
+property known_oids_roundtrip
+  forall i: Int64 from gen_oid_idx
+  invariant prop_known_oids_roundtrip_check(i)
+  max_cases 13
+  shrink_max_steps 4
+end
+
+property int64_codec_roundtrip
+  forall v: Int64 from gen_i64_edge
+  invariant prop_int64_roundtrip_check(v)
+  max_cases 32
+  shrink_max_steps 8
+end
+
+scenario farioids_boundary_suite
+  entry sample_farioids_boundaries
+  seed 42
+  event at 0ms call 0
+  assert all_boundaries_ok sample_farioids_boundaries(0) "farioids boundary suite passed"
+end

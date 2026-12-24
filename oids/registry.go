@@ -2,9 +2,10 @@ package oids
 
 import (
 	"fmt"
-	"math"
 	"reflect"
 	"time"
+
+	"github.com/WillBeebe/pgwire/oids/internal/farioids"
 )
 
 // Codec encodes and decodes PostgreSQL values for a single OID in both text
@@ -121,7 +122,24 @@ func toString(v any) (string, error) {
 	}
 }
 
+func oidForBitSize(bitSize int) (OID, bool) {
+	switch bitSize {
+	case 16:
+		return Int2, true
+	case 32:
+		return Int4, true
+	case 64:
+		return Int8, true
+	default:
+		return 0, false
+	}
+}
+
 func toSignedInt(v any, bitSize int) (int64, error) {
+	targetOID, ok := oidForBitSize(bitSize)
+	if !ok {
+		return 0, fmt.Errorf("%w: unsupported bit width %d", ErrInvalidValue, bitSize)
+	}
 	var n int64
 	switch x := v.(type) {
 	case int:
@@ -135,10 +153,10 @@ func toSignedInt(v any, bitSize int) (int64, error) {
 	case int64:
 		n = x
 	case uint:
-		if uint64(x) > math.MaxInt64 {
-			return 0, fmt.Errorf("%w: uint %d overflows int%d", ErrOverflow, x, bitSize)
+		if err := fariErrToGo(farioids.Uint64FitsOid(uint32(targetOID), uint64(x)), fmt.Sprintf("uint %d overflows %s", x, targetOID)); err != nil {
+			return 0, err
 		}
-		n = int64(x)
+		return int64(x), nil
 	case uint8:
 		n = int64(x)
 	case uint16:
@@ -146,26 +164,15 @@ func toSignedInt(v any, bitSize int) (int64, error) {
 	case uint32:
 		n = int64(x)
 	case uint64:
-		if x > math.MaxInt64 {
-			return 0, fmt.Errorf("%w: uint64 %d overflows int%d", ErrOverflow, x, bitSize)
+		if err := fariErrToGo(farioids.Uint64FitsOid(uint32(targetOID), x), fmt.Sprintf("uint64 %d overflows %s", x, targetOID)); err != nil {
+			return 0, err
 		}
-		n = int64(x)
+		return int64(x), nil
 	default:
 		return 0, fmt.Errorf("%w: expected integer, got %T", ErrTypeMismatch, v)
 	}
-
-	switch bitSize {
-	case 16:
-		if n < math.MinInt16 || n > math.MaxInt16 {
-			return 0, fmt.Errorf("%w: %d overflows int16", ErrOverflow, n)
-		}
-	case 32:
-		if n < math.MinInt32 || n > math.MaxInt32 {
-			return 0, fmt.Errorf("%w: %d overflows int32", ErrOverflow, n)
-		}
-	case 64:
-	default:
-		return 0, fmt.Errorf("%w: unsupported bit width %d", ErrInvalidValue, bitSize)
+	if err := fariErrToGo(farioids.SignedIntFitsOid(uint32(targetOID), n), fmt.Sprintf("%d overflows %s", n, targetOID)); err != nil {
+		return 0, err
 	}
 	return n, nil
 }
@@ -181,38 +188,38 @@ func toOID(v any) (OID, error) {
 	case uint8:
 		return OID(x), nil
 	case uint:
-		if uint64(x) > math.MaxUint32 {
-			return 0, fmt.Errorf("%w: uint %d overflows oid", ErrOverflow, x)
+		if err := fariErrToGo(farioids.Uint64FitsOid(uint32(Oid), uint64(x)), fmt.Sprintf("uint %d overflows oid", x)); err != nil {
+			return 0, err
 		}
 		return OID(x), nil
 	case uint64:
-		if x > math.MaxUint32 {
-			return 0, fmt.Errorf("%w: uint64 %d overflows oid", ErrOverflow, x)
+		if err := fariErrToGo(farioids.Uint64FitsOid(uint32(Oid), x), fmt.Sprintf("uint64 %d overflows oid", x)); err != nil {
+			return 0, err
 		}
 		return OID(x), nil
 	case int:
-		if x < 0 || int64(x) > math.MaxUint32 {
-			return 0, fmt.Errorf("%w: int %d overflows oid", ErrOverflow, x)
+		if err := fariErrToGo(farioids.SignedIntFitsOid(uint32(Oid), int64(x)), fmt.Sprintf("int %d overflows oid", x)); err != nil {
+			return 0, err
 		}
 		return OID(x), nil
 	case int8:
-		if x < 0 {
-			return 0, fmt.Errorf("%w: negative %d overflows oid", ErrOverflow, x)
+		if err := fariErrToGo(farioids.SignedIntFitsOid(uint32(Oid), int64(x)), fmt.Sprintf("int8 %d overflows oid", x)); err != nil {
+			return 0, err
 		}
 		return OID(x), nil
 	case int16:
-		if x < 0 {
-			return 0, fmt.Errorf("%w: negative %d overflows oid", ErrOverflow, x)
+		if err := fariErrToGo(farioids.SignedIntFitsOid(uint32(Oid), int64(x)), fmt.Sprintf("int16 %d overflows oid", x)); err != nil {
+			return 0, err
 		}
 		return OID(x), nil
 	case int32:
-		if x < 0 {
-			return 0, fmt.Errorf("%w: negative %d overflows oid", ErrOverflow, x)
+		if err := fariErrToGo(farioids.SignedIntFitsOid(uint32(Oid), int64(x)), fmt.Sprintf("int32 %d overflows oid", x)); err != nil {
+			return 0, err
 		}
 		return OID(x), nil
 	case int64:
-		if x < 0 || x > math.MaxUint32 {
-			return 0, fmt.Errorf("%w: int64 %d overflows oid", ErrOverflow, x)
+		if err := fariErrToGo(farioids.SignedIntFitsOid(uint32(Oid), x), fmt.Sprintf("int64 %d overflows oid", x)); err != nil {
+			return 0, err
 		}
 		return OID(x), nil
 	default:
@@ -225,8 +232,8 @@ func toFloat32(v any) (float32, error) {
 	case float32:
 		return x, nil
 	case float64:
-		if !math.IsNaN(x) && !math.IsInf(x, 0) && math.Abs(x) > math.MaxFloat32 {
-			return 0, fmt.Errorf("%w: float64 %g overflows float32", ErrOverflow, x)
+		if err := fariErrToGo(farioids.Float64FitsFloat4(x), fmt.Sprintf("float64 %g overflows float32", x)); err != nil {
+			return 0, err
 		}
 		return float32(x), nil
 	default:
@@ -264,7 +271,7 @@ func toUUID(v any) ([16]byte, error) {
 		copy(u[:], x)
 		return u, nil
 	case string:
-		return parseUUIDText(x)
+		return DecodeUUID([]byte(x), FormatText)
 	default:
 		return [16]byte{}, fmt.Errorf("%w: expected [16]byte UUID, got %T", ErrTypeMismatch, v)
 	}

@@ -1,0 +1,652 @@
+fari 5
+export application fariauth
+
+profile
+  name "pgwire_fariauth_v1"
+  max_loop_steps 1048576
+  max_alloc_bytes 67108864
+  max_call_depth 32
+end
+
+# Canonical auth error domain matching exported Go sentinels in package auth.
+export choice AuthErr
+  AuthOk
+  AuthInvalidPBKDF2Params
+  AuthInvalidUTF8
+  AuthProhibitedCharacter
+  AuthInvalidSCRAMState
+  AuthInvalidServerMessage
+  AuthInvalidNonce
+  AuthInvalidSalt
+  AuthInvalidIterations
+  AuthInvalidServerSignature
+  AuthUnsupportedExtension
+  AuthSCRAMServerError
+  AuthSSLNotSupported
+  AuthInvalidSSLMode
+  AuthInvalidSSLResponse
+  AuthMissingServerName
+end
+
+export choice SCRAMState
+  ScramInit
+  ScramFirstSent
+  ScramFinalSent
+  ScramDone
+  ScramFailed
+end
+
+export choice TLSNextAction
+  TLSActionPlaintext
+  TLSActionSendRequestAndUpgrade
+  TLSActionError
+end
+
+export record SSLModePolicy
+  err: AuthErr
+  normalized_mode: Utf8<0, 32>
+  action: TLSNextAction
+end
+
+export record TLSUpgradeDecision
+  err: AuthErr
+  use_tls: Bool
+  insecure_skip_verify: Bool
+  verify_ca_chain: Bool
+end
+
+export record SASLPrepResult
+  err: AuthErr
+  value: Utf8<0, 65536>
+  prohibited_cp: UInt32
+end
+
+export record Int64Result
+  err: AuthErr
+  val: Int64
+end
+
+export record SCRAMClientFirstOut
+  err: AuthErr
+  next_state: SCRAMState
+  client_first_bare: Utf8<0, 8192>
+  client_first: Utf8<0, 8192>
+end
+
+export record SCRAMServerFirstOut
+  err: AuthErr
+  next_state: SCRAMState
+  salt_b64: Utf8<0, 4096>
+  iterations: Int64
+  client_final_without_proof: Utf8<0, 8192>
+  auth_message: Utf8<0, 16384>
+end
+
+export record SCRAMServerFinalOut
+  err: AuthErr
+  next_state: SCRAMState
+  server_err_reason: Utf8<0, 4096>
+  verifier_b64: Utf8<0, 4096>
+end
+
+# --- Bounded concatenation and slicing helpers ---
+
+pure fn str4k_cat(a: Utf8<0, 4096>, b: Utf8<0, 4096>) -> Utf8<0, 4096>
+  let r: Result<Utf8<0, 4096>, Unit> = a.concat(b)
+  match r
+    Ok(v) -> v
+    Err(_) -> a
+  end
+end
+
+pure fn str8k_cat(a: Utf8<0, 8192>, b: Utf8<0, 8192>) -> Utf8<0, 8192>
+  let r: Result<Utf8<0, 8192>, Unit> = a.concat(b)
+  match r
+    Ok(v) -> v
+    Err(_) -> a
+  end
+end
+
+pure fn str16k_cat(a: Utf8<0, 16384>, b: Utf8<0, 16384>) -> Utf8<0, 16384>
+  let r: Result<Utf8<0, 16384>, Unit> = a.concat(b)
+  match r
+    Ok(v) -> v
+    Err(_) -> a
+  end
+end
+
+pure fn str64k_cat(a: Utf8<0, 65536>, b: Utf8<0, 65536>) -> Utf8<0, 65536>
+  let r: Result<Utf8<0, 65536>, Unit> = a.concat(b)
+  match r
+    Ok(v) -> v
+    Err(_) -> a
+  end
+end
+
+pure fn str64k_sslice(s: Utf8<0, 65536>, lo: UInt64, hi: UInt64) -> Utf8<0, 65536>
+  let r: Result<Utf8<0, 65536>, Unit> = s.scalar_slice(lo, hi)
+  match r
+    Ok(v) -> v
+    Err(_) -> ""
+  end
+end
+
+pure fn str16k_bslice(s: Utf8<0, 16384>, lo: UInt64, hi: UInt64) -> Utf8<0, 16384>
+  let r: Result<Utf8<0, 16384>, Unit> = s.byte_slice(lo, hi)
+  match r
+    Ok(v) -> v
+    Err(_) -> ""
+  end
+end
+
+pure fn bytes64_cat(a: Bytes<0, 64>, b: Bytes<0, 64>) -> Bytes<0, 64>
+  let r: Result<Bytes<0, 64>, Unit> = a.concat(b)
+  match r
+    Ok(v) -> v
+    Err(_) -> a
+  end
+end
+
+# --- 1. TLS / SSL Negotiation Policy ---
+
+export pure fn encode_ssl_request() -> Bytes<0, 16>
+  # PostgreSQL v3 SSLRequest: int32(8), int32(80877103 = 0x04d2162f)
+  b"\x00\x00\x00\x08\x04\xd2\x16\x2f"
+end
+
+export pure fn parse_ssl_response(b: UInt8) -> Result<Bool, AuthErr>
+  match b
+    83u8 -> Ok(true)
+    78u8 -> Ok(false)
+    _ -> Err(AuthErr.AuthInvalidSSLResponse)
+  end
+end
+
+export pure fn resolve_ssl_mode_action(mode: Utf8<0, 64>) -> SSLModePolicy
+  let eff: Utf8<0, 32> = if mode.byte_len() == 0u64 then
+    "prefer"
+  else
+    let r: Result<Utf8<0, 32>, Unit> = mode as Result<Utf8<0, 32>, Unit>
+    match r
+      Ok(m) -> m
+      Err(_) -> do
+        return SSLModePolicy { err: AuthErr.AuthInvalidSSLMode, normalized_mode: "", action: TLSNextAction.TLSActionError }
+      end
+    end
+  end
+  match eff
+    "disable" -> SSLModePolicy { err: AuthErr.AuthOk, normalized_mode: eff, action: TLSNextAction.TLSActionPlaintext }
+    "allow" -> SSLModePolicy { err: AuthErr.AuthOk, normalized_mode: eff, action: TLSNextAction.TLSActionPlaintext }
+    "prefer" -> SSLModePolicy { err: AuthErr.AuthOk, normalized_mode: eff, action: TLSNextAction.TLSActionSendRequestAndUpgrade }
+    "require" -> SSLModePolicy { err: AuthErr.AuthOk, normalized_mode: eff, action: TLSNextAction.TLSActionSendRequestAndUpgrade }
+    "verify-ca" -> SSLModePolicy { err: AuthErr.AuthOk, normalized_mode: eff, action: TLSNextAction.TLSActionSendRequestAndUpgrade }
+    "verify-full" -> SSLModePolicy { err: AuthErr.AuthOk, normalized_mode: eff, action: TLSNextAction.TLSActionSendRequestAndUpgrade }
+    _ -> SSLModePolicy { err: AuthErr.AuthInvalidSSLMode, normalized_mode: eff, action: TLSNextAction.TLSActionError }
+  end
+end
+
+export pure fn decide_ssl_upgrade(mode: Utf8<0, 64>, server_supported: Bool, has_caller_verification: Bool, has_server_name: Bool, caller_insecure_skip_verify: Bool) -> TLSUpgradeDecision
+  let pol: SSLModePolicy = resolve_ssl_mode_action(mode)
+  match pol.err
+    AuthOk -> ()
+    e -> do
+      return TLSUpgradeDecision { err: e, use_tls: false, insecure_skip_verify: false, verify_ca_chain: false }
+    end
+  end
+  match pol.action
+    TLSActionPlaintext -> do
+      return TLSUpgradeDecision { err: AuthErr.AuthOk, use_tls: false, insecure_skip_verify: false, verify_ca_chain: false }
+    end
+    TLSActionError -> do
+      return TLSUpgradeDecision { err: AuthErr.AuthInvalidSSLMode, use_tls: false, insecure_skip_verify: false, verify_ca_chain: false }
+    end
+    TLSActionSendRequestAndUpgrade -> ()
+  end
+  if !server_supported then
+    if pol.normalized_mode.eq("prefer") then
+      return TLSUpgradeDecision { err: AuthErr.AuthOk, use_tls: false, insecure_skip_verify: false, verify_ca_chain: false }
+    end
+    return TLSUpgradeDecision { err: AuthErr.AuthSSLNotSupported, use_tls: false, insecure_skip_verify: false, verify_ca_chain: false }
+  end
+  match pol.normalized_mode
+    "prefer" -> TLSUpgradeDecision { err: AuthErr.AuthOk, use_tls: true, insecure_skip_verify: if has_caller_verification then caller_insecure_skip_verify else true end, verify_ca_chain: false }
+    "require" -> TLSUpgradeDecision { err: AuthErr.AuthOk, use_tls: true, insecure_skip_verify: if has_caller_verification then caller_insecure_skip_verify else true end, verify_ca_chain: false }
+    "verify-ca" -> TLSUpgradeDecision { err: AuthErr.AuthOk, use_tls: true, insecure_skip_verify: true, verify_ca_chain: true }
+    "verify-full" -> do
+      if !has_server_name then
+        TLSUpgradeDecision { err: AuthErr.AuthMissingServerName, use_tls: false, insecure_skip_verify: false, verify_ca_chain: false }
+      else
+        TLSUpgradeDecision { err: AuthErr.AuthOk, use_tls: true, insecure_skip_verify: false, verify_ca_chain: false }
+      end
+    end
+    _ -> TLSUpgradeDecision { err: AuthErr.AuthInvalidSSLMode, use_tls: false, insecure_skip_verify: false, verify_ca_chain: false }
+  end
+end
+
+export pure fn effective_tls_min_version(caller_min_version: UInt16) -> UInt16
+  if caller_min_version == 0u16 then
+    0x0303u16
+  else
+    caller_min_version
+  end
+end
+
+# --- 2. MD5 Password & PBKDF2 Validation Policy ---
+
+export pure fn build_md5_outer_input(inner_digest: Bytes<0, 32>, salt: Bytes<0, 16>) -> Bytes<0, 64>
+  let inner_hex: Utf8<0, 64> = inner_digest.hex_encode()
+  let inner_bytes: Bytes<0, 64> = inner_hex.to_bytes()
+  let salt_wide: Bytes<0, 64> = salt as Bytes<0, 64>
+  bytes64_cat(inner_bytes, salt_wide)
+end
+
+export pure fn format_md5_password(outer_digest: Bytes<0, 32>) -> Utf8<0, 64>
+  let hx: Utf8<0, 64> = outer_digest.hex_encode()
+  let r: Result<Utf8<0, 64>, Unit> = "md5".concat(hx)
+  match r
+    Ok(s) -> s
+    Err(_) -> ""
+  end
+end
+
+export pure fn validate_pbkdf2_params(iter: Int64, key_len: Int64) -> AuthErr
+  if iter < 1i64 || key_len < 1i64 then
+    return AuthErr.AuthInvalidPBKDF2Params
+  end
+  AuthErr.AuthOk
+end
+
+# --- 3. SASLPrep (RFC 4013 / RFC 3454) & SCRAM Username Escaping ---
+
+pure fn is_saslprep_mapped_to_nothing(r: UInt32) -> Bool
+  r == 0x00ADu32 || r == 0x034Fu32 || r == 0x1806u32 || (r >= 0x180Bu32 && r <= 0x180Du32) || (r >= 0x200Bu32 && r <= 0x200Du32) || r == 0x2060u32 || (r >= 0xFE00u32 && r <= 0xFE0Fu32) || r == 0xFEFFu32
+end
+
+pure fn is_saslprep_non_ascii_space(r: UInt32) -> Bool
+  r == 0x00A0u32 || r == 0x1680u32 || (r >= 0x2000u32 && r <= 0x200Au32) || r == 0x202Fu32 || r == 0x205Fu32 || r == 0x3000u32
+end
+
+pure fn is_saslprep_prohibited(r: UInt32) -> Bool
+  # C.2.1 / C.2.2 Control characters
+  if r <= 0x001Fu32 || r == 0x007Fu32 || (r >= 0x0080u32 && r <= 0x009Fu32) then
+    return true
+  end
+  if r == 0x06DDu32 || r == 0x070Fu32 || r == 0x180Eu32 || r == 0x2028u32 || r == 0x2029u32 then
+    return true
+  end
+  if (r >= 0x2060u32 && r <= 0x2063u32) || (r >= 0x206Au32 && r <= 0x206Fu32) || (r >= 0xFFF9u32 && r <= 0xFFFCu32) || (r >= 0x1D173u32 && r <= 0x1D17Au32) then
+    return true
+  end
+  # C.3 Private Use (Unicode Co)
+  if (r >= 0xE000u32 && r <= 0xF8FFu32) || (r >= 0xF0000u32 && r <= 0xFFFFDu32) || (r >= 0x100000u32 && r <= 0x10FFFDu32) then
+    return true
+  end
+  # C.4 Non-characters
+  if (r >= 0xFDD0u32 && r <= 0xFDEFu32) || ((r & 0xFFFFu32) >= 0xFFFEu32) then
+    return true
+  end
+  # C.5 Surrogates, C.6 Replacement/Plaintext, C.7 Canonical, C.8 Display/Bidi, C.9 Tagging
+  if (r >= 0xD800u32 && r <= 0xDFFFu32) || (r >= 0xFFF9u32 && r <= 0xFFFDu32) || (r >= 0x2FF0u32 && r <= 0x2FFBu32) then
+    return true
+  end
+  if r == 0x0340u32 || r == 0x0341u32 || r == 0x200Eu32 || r == 0x200Fu32 || (r >= 0x202Au32 && r <= 0x202Eu32) then
+    return true
+  end
+  r == 0xE0001u32 || (r >= 0xE0020u32 && r <= 0xE007Fu32)
+end
+
+pure fn saslprep_core(s: Utf8<0, 65536>, escape_scram: Bool) -> SASLPrepResult
+  let sn: UInt64 = s.scalar_len()
+  repeat max_iters 65537 with i: UInt64 = 0u64, run_start: UInt64 = 0u64, acc: Utf8<0, 65536> = ""
+    let idx: UInt64 = i
+    let st: UInt64 = run_start
+    if idx >= sn then
+      let tail: Utf8<0, 65536> = str64k_sslice(s, st, sn)
+      break SASLPrepResult { err: AuthErr.AuthOk, value: str64k_cat(acc, tail), prohibited_cp: 0u32 }
+    end
+    let cp: UInt32 = s.scalar_at(idx).unwrap_or(0u32)
+    if is_saslprep_mapped_to_nothing(cp) then
+      let pre: Utf8<0, 65536> = str64k_cat(acc, str64k_sslice(s, st, idx))
+      continue(idx + 1u64, idx + 1u64, pre)
+    end
+    if is_saslprep_non_ascii_space(cp) then
+      let pre: Utf8<0, 65536> = str64k_cat(acc, str64k_sslice(s, st, idx))
+      continue(idx + 1u64, idx + 1u64, str64k_cat(pre, " "))
+    end
+    if is_saslprep_prohibited(cp) then
+      break SASLPrepResult { err: AuthErr.AuthProhibitedCharacter, value: "", prohibited_cp: cp }
+    end
+    if escape_scram && cp == 61u32 then
+      let pre: Utf8<0, 65536> = str64k_cat(acc, str64k_sslice(s, st, idx))
+      continue(idx + 1u64, idx + 1u64, str64k_cat(pre, "=3D"))
+    end
+    if escape_scram && cp == 44u32 then
+      let pre: Utf8<0, 65536> = str64k_cat(acc, str64k_sslice(s, st, idx))
+      continue(idx + 1u64, idx + 1u64, str64k_cat(pre, "=2C"))
+    end
+    continue(idx + 1u64, st, acc)
+  end
+end
+
+export pure fn saslprep_bytes(raw: Bytes<0, 65536>) -> SASLPrepResult
+  let r: Result<Utf8<0, 65536>, Unit> = from_bytes(raw)
+  match r
+    Ok(s) -> saslprep_core(s, false)
+    Err(_) -> SASLPrepResult { err: AuthErr.AuthInvalidUTF8, value: "", prohibited_cp: 0u32 }
+  end
+end
+
+export pure fn escape_sasl_name_bytes(raw: Bytes<0, 65536>) -> SASLPrepResult
+  let r: Result<Utf8<0, 65536>, Unit> = from_bytes(raw)
+  match r
+    Ok(s) -> saslprep_core(s, true)
+    Err(_) -> SASLPrepResult { err: AuthErr.AuthInvalidUTF8, value: "", prohibited_cp: 0u32 }
+  end
+end
+
+# --- 4. SCRAM-SHA-256 Protocol Validation & State Machine ---
+
+export pure fn is_valid_scram_nonce(nonce: Utf8<0, 4096>) -> Bool
+  let n: UInt64 = nonce.byte_len()
+  if n == 0u64 then
+    return false
+  end
+  repeat max_iters 4097 with i: UInt64 = 0u64
+    let idx: UInt64 = i
+    if idx >= n then break true end
+    let b: UInt8 = nonce.byte_at(idx).unwrap_or(0u8)
+    # RFC 5802 printable = %x21-2B / %x2D-7E (excludes comma ',' 0x2C).
+    if b < 0x21u8 || b > 0x7Eu8 || b == 44u8 then
+      break false
+    end
+    continue(idx + 1u64)
+  end
+end
+
+export pure fn validate_scram_options(min_iter: Int64, max_iter: Int64, has_custom_nonce: Bool, custom_nonce: Utf8<0, 4096>) -> AuthErr
+  if min_iter < 1i64 || max_iter < min_iter then
+    return AuthErr.AuthInvalidIterations
+  end
+  if has_custom_nonce && !is_valid_scram_nonce(custom_nonce) then
+    return AuthErr.AuthInvalidNonce
+  end
+  AuthErr.AuthOk
+end
+
+export pure fn parse_positive_decimal_int(s: Utf8<0, 4096>) -> Int64Result
+  let n: UInt64 = s.byte_len()
+  if n == 0u64 || s.byte_at(0u64).unwrap_or(0u8) == 48u8 then
+    return Int64Result { err: AuthErr.AuthInvalidIterations, val: 0i64 }
+  end
+  let limit_u64: UInt64 = 9223372036854775807u64
+  let parsed: (Bool, UInt64) = repeat max_iters 4097 with i: UInt64 = 0u64, acc: UInt64 = 0u64
+    let idx: UInt64 = i
+    let cur: UInt64 = acc
+    if idx >= n then break (true, cur) end
+    let b: UInt8 = s.byte_at(idx).unwrap_or(0u8)
+    if b < 48u8 || b > 57u8 then break (false, 0u64) end
+    let d: UInt64 = (b - 48u8) as UInt64
+    if cur > (limit_u64 - d) / 10u64 then break (false, 0u64) end
+    continue(idx + 1u64, cur * 10u64 + d)
+  end
+  if !parsed.0 || parsed.1 < 1u64 then
+    return Int64Result { err: AuthErr.AuthInvalidIterations, val: 0i64 }
+  end
+  Int64Result { err: AuthErr.AuthOk, val: parsed.1 as Int64 }
+end
+
+export pure fn parse_scram_attributes(msg: Utf8<0, 16384>) -> Result<Map<UInt8, Utf8<0, 16384>, 32>, AuthErr>
+  parse_scram_attrs(msg)
+end
+
+pure fn parse_scram_attrs(msg: Utf8<0, 16384>) -> Result<Map<UInt8, Utf8<0, 16384>, 32>, AuthErr>
+  let n: UInt64 = msg.byte_len()
+  if n == 0u64 then
+    return Err(AuthErr.AuthInvalidServerMessage)
+  end
+  repeat max_iters 16385 with pos: UInt64 = 0u64, attrs: Map<UInt8, Utf8<0, 16384>, 32> = map_new<UInt8, Utf8<0, 16384>, 32>()
+    let p: UInt64 = pos
+    # Each attribute must look like `<alpha>=<val>`, terminated by ',' or end of string.
+    if p + 1u64 >= n then break Err(AuthErr.AuthInvalidServerMessage) end
+    let key: UInt8 = msg.byte_at(p).unwrap_or(0u8)
+    let is_alpha: Bool = (key >= 97u8 && key <= 122u8) || (key >= 65u8 && key <= 90u8)
+    let eq_b: UInt8 = msg.byte_at(p + 1u64).unwrap_or(0u8)
+    if !is_alpha || eq_b != 61u8 then
+      break Err(AuthErr.AuthInvalidServerMessage)
+    end
+    if attrs.has(key) then
+      break Err(AuthErr.AuthInvalidServerMessage)
+    end
+    # Scan for next ','
+    let val_start: UInt64 = p + 2u64
+    let next_comma: UInt64 = repeat max_iters 16385 with j: UInt64 = val_start
+      let jdx: UInt64 = j
+      if jdx >= n then break n end
+      if msg.byte_at(jdx).unwrap_or(0u8) == 44u8 then break jdx end
+      continue(jdx + 1u64)
+    end
+    if attrs.len() >= 32u64 then
+      break Err(AuthErr.AuthInvalidServerMessage)
+    end
+    let val: Utf8<0, 16384> = str16k_bslice(msg, val_start, next_comma)
+    let put_res: Result<Map<UInt8, Utf8<0, 16384>, 32>, Unit> = attrs.put(key, val)
+    let next_attrs: Map<UInt8, Utf8<0, 16384>, 32> = match put_res
+      Ok(m) -> m
+      Err(_) -> attrs
+    end
+    if next_comma >= n then
+      break Ok(next_attrs)
+    end
+    # Trailing comma with empty attribute after ',' is invalid in split(",")
+    if next_comma + 1u64 >= n then
+      break Err(AuthErr.AuthInvalidServerMessage)
+    end
+    continue(next_comma + 1u64, next_attrs)
+  end
+end
+
+export pure fn scram_client_first(state: SCRAMState, escaped_user: Utf8<0, 4096>, client_nonce: Utf8<0, 4096>) -> SCRAMClientFirstOut
+  match state
+    ScramInit -> ()
+    _ -> do
+      return SCRAMClientFirstOut { err: AuthErr.AuthInvalidSCRAMState, next_state: state, client_first_bare: "", client_first: "" }
+    end
+  end
+  let u8k: Utf8<0, 8192> = escaped_user as Utf8<0, 8192>
+  let n8k: Utf8<0, 8192> = client_nonce as Utf8<0, 8192>
+  let bare: Utf8<0, 8192> = str8k_cat(str8k_cat("n=", u8k), str8k_cat(",r=", n8k))
+  let full: Utf8<0, 8192> = str8k_cat("n,,", bare)
+  SCRAMClientFirstOut { err: AuthErr.AuthOk, next_state: SCRAMState.ScramFirstSent, client_first_bare: bare, client_first: full }
+end
+
+export pure fn scram_parse_server_first(state: SCRAMState, server_first: Utf8<0, 16384>, client_nonce: Utf8<0, 4096>, client_first_bare: Utf8<0, 8192>, min_iter: Int64, max_iter: Int64) -> SCRAMServerFirstOut
+  let fail: SCRAMServerFirstOut = SCRAMServerFirstOut { err: AuthErr.AuthInvalidSCRAMState, next_state: SCRAMState.ScramFailed, salt_b64: "", iterations: 0i64, client_final_without_proof: "", auth_message: "" }
+  match state
+    ScramFirstSent -> ()
+    _ -> do
+      return SCRAMServerFirstOut { ..fail, err: AuthErr.AuthInvalidSCRAMState, next_state: state }
+    end
+  end
+  let attrs: Map<UInt8, Utf8<0, 16384>, 32> = match parse_scram_attrs(server_first)
+    Ok(m) -> m
+    Err(e) -> do
+      return SCRAMServerFirstOut { ..fail, err: e }
+    end
+  end
+  # 'm' (109) is mandatory extension -> unsupported
+  if attrs.has(109u8) then
+    return SCRAMServerFirstOut { ..fail, err: AuthErr.AuthUnsupportedExtension }
+  end
+  # 'r' (114) nonce attribute
+  if !attrs.has(114u8) then
+    return SCRAMServerFirstOut { ..fail, err: AuthErr.AuthInvalidServerMessage }
+  end
+  let combined_wide: Utf8<0, 16384> = attrs.get(114u8).unwrap_or("")
+  let combined_opt: Result<Utf8<0, 4096>, Unit> = combined_wide as Result<Utf8<0, 4096>, Unit>
+  let combined: Utf8<0, 4096> = match combined_opt
+    Ok(v) -> v
+    Err(_) -> do
+      return SCRAMServerFirstOut { ..fail, err: AuthErr.AuthInvalidNonce }
+    end
+  end
+  if !is_valid_scram_nonce(combined) || !combined.starts_with(client_nonce) || combined.byte_len() <= client_nonce.byte_len() then
+    return SCRAMServerFirstOut { ..fail, err: AuthErr.AuthInvalidNonce }
+  end
+  # 's' (115) salt attribute
+  let salt_wide: Utf8<0, 16384> = attrs.get(115u8).unwrap_or("")
+  if !attrs.has(115u8) || salt_wide.byte_len() == 0u64 then
+    return SCRAMServerFirstOut { ..fail, err: AuthErr.AuthInvalidSalt }
+  end
+  let salt_opt: Result<Utf8<0, 4096>, Unit> = salt_wide as Result<Utf8<0, 4096>, Unit>
+  let salt_b64: Utf8<0, 4096> = match salt_opt
+    Ok(v) -> v
+    Err(_) -> do
+      return SCRAMServerFirstOut { ..fail, err: AuthErr.AuthInvalidSalt }
+    end
+  end
+  # 'i' (105) iteration count attribute
+  if !attrs.has(105u8) then
+    return SCRAMServerFirstOut { ..fail, err: AuthErr.AuthInvalidIterations }
+  end
+  let iter_wide: Utf8<0, 16384> = attrs.get(105u8).unwrap_or("")
+  let iter_opt: Result<Utf8<0, 4096>, Unit> = iter_wide as Result<Utf8<0, 4096>, Unit>
+  let iter_str: Utf8<0, 4096> = match iter_opt
+    Ok(v) -> v
+    Err(_) -> do
+      return SCRAMServerFirstOut { ..fail, err: AuthErr.AuthInvalidIterations }
+    end
+  end
+  let iter_res: Int64Result = parse_positive_decimal_int(iter_str)
+  match iter_res.err
+    AuthOk -> ()
+    _ -> do
+      return SCRAMServerFirstOut { ..fail, err: AuthErr.AuthInvalidIterations }
+    end
+  end
+  if iter_res.val < min_iter || iter_res.val > max_iter then
+    return SCRAMServerFirstOut { ..fail, err: AuthErr.AuthInvalidIterations }
+  end
+  # Build client-final-without-proof & AuthMessage per RFC 5802 ("c=biws,r=" + serverNonce)
+  let cf_no_proof: Utf8<0, 8192> = str8k_cat("c=biws,r=", combined as Utf8<0, 8192>)
+  let auth_msg: Utf8<0, 16384> = str16k_cat(str16k_cat(client_first_bare as Utf8<0, 16384>, ","), str16k_cat(server_first, str16k_cat(",", cf_no_proof as Utf8<0, 16384>)))
+  SCRAMServerFirstOut {
+    err: AuthErr.AuthOk,
+    next_state: SCRAMState.ScramFinalSent,
+    salt_b64: salt_b64,
+    iterations: iter_res.val,
+    client_final_without_proof: cf_no_proof,
+    auth_message: auth_msg
+  }
+end
+
+export pure fn scram_build_client_final(client_final_without_proof: Utf8<0, 8192>, proof_b64: Utf8<0, 256>) -> Utf8<0, 16384>
+  str16k_cat(client_final_without_proof as Utf8<0, 16384>, str16k_cat(",p=", proof_b64 as Utf8<0, 16384>))
+end
+
+export pure fn scram_parse_server_final(state: SCRAMState, server_final: Utf8<0, 4096>) -> SCRAMServerFinalOut
+  let fail: SCRAMServerFinalOut = SCRAMServerFinalOut { err: AuthErr.AuthInvalidSCRAMState, next_state: SCRAMState.ScramFailed, server_err_reason: "", verifier_b64: "" }
+  match state
+    ScramFinalSent -> ()
+    _ -> do
+      return SCRAMServerFinalOut { ..fail, err: AuthErr.AuthInvalidSCRAMState, next_state: state }
+    end
+  end
+  let attrs: Map<UInt8, Utf8<0, 16384>, 32> = match parse_scram_attrs(server_final as Utf8<0, 16384>)
+    Ok(m) -> m
+    Err(e) -> do
+      return SCRAMServerFinalOut { ..fail, err: e }
+    end
+  end
+  let has_err: Bool = attrs.has(101u8)
+  let has_ver: Bool = attrs.has(118u8)
+  if has_err && has_ver then
+    return SCRAMServerFinalOut { ..fail, err: AuthErr.AuthInvalidServerMessage }
+  end
+  if has_err then
+    let reason_r: Result<Utf8<0, 4096>, Unit> = attrs.get(101u8).unwrap_or("") as Result<Utf8<0, 4096>, Unit>
+    let reason: Utf8<0, 4096> = match reason_r
+      Ok(v) -> v
+      Err(_) -> ""
+    end
+    return SCRAMServerFinalOut { err: AuthErr.AuthSCRAMServerError, next_state: SCRAMState.ScramFailed, server_err_reason: reason, verifier_b64: "" }
+  end
+  let ver_wide: Utf8<0, 16384> = attrs.get(118u8).unwrap_or("")
+  if !has_ver || ver_wide.byte_len() == 0u64 then
+    return SCRAMServerFinalOut { ..fail, err: AuthErr.AuthInvalidServerMessage }
+  end
+  let ver_r: Result<Utf8<0, 4096>, Unit> = ver_wide as Result<Utf8<0, 4096>, Unit>
+  let ver: Utf8<0, 4096> = match ver_r
+    Ok(v) -> v
+    Err(_) -> do
+      return SCRAMServerFinalOut { ..fail, err: AuthErr.AuthInvalidServerMessage }
+    end
+  end
+  SCRAMServerFinalOut { err: AuthErr.AuthOk, next_state: SCRAMState.ScramFinalSent, server_err_reason: "", verifier_b64: ver }
+end
+
+# --- Boundary Tests (invoked by fariauth_spec.fari) ---
+
+export pure fn prop_pbkdf2_params_check(iter: Int64) -> Bool
+  let res: AuthErr = validate_pbkdf2_params(iter, 32i64)
+  if iter < 1i64 then
+    match res
+      AuthInvalidPBKDF2Params -> true
+      _ -> false
+    end
+  else
+    match res
+      AuthOk -> true
+      _ -> false
+    end
+  end
+end
+
+export pure fn sample_fariauth_boundaries(unused: Int64) -> Bool
+  # TLS modes & SSLRequest packet
+  let ssl_pkt: Bytes<0, 16> = encode_ssl_request()
+  let pkt_ok: Bool = ssl_pkt.eq(b"\x00\x00\x00\x08\x04\xd2\x16\x2f")
+  let resp_s: Bool = match parse_ssl_response(83u8)
+    Ok(v) -> v
+    Err(_) -> false
+  end
+  let resp_n: Bool = match parse_ssl_response(78u8)
+    Ok(v) -> !v
+    Err(_) -> false
+  end
+  let resp_bad: Bool = match parse_ssl_response(69u8)
+    Err(_) -> true
+    Ok(_) -> false
+  end
+  let d_pref_n = decide_ssl_upgrade("", false, false, false, false)
+  let d_req_n = decide_ssl_upgrade("require", false, false, false, false)
+  let d_req_ca = decide_ssl_upgrade("require", true, true, false, true)
+  let d_vca_s = decide_ssl_upgrade("verify-ca", true, false, false, false)
+  let d_vfull_noname = decide_ssl_upgrade("verify-full", true, true, false, true)
+  let d_vfull_ok = decide_ssl_upgrade("verify-full", true, true, true, true)
+  let tls_ok: Bool = match (d_pref_n.err, d_req_n.err, d_req_ca.err, d_vca_s.err, d_vfull_noname.err, d_vfull_ok.err)
+    (AuthOk, AuthSSLNotSupported, AuthOk, AuthOk, AuthMissingServerName, AuthOk) -> !d_pref_n.use_tls && d_req_ca.insecure_skip_verify && d_vca_s.use_tls && d_vca_s.insecure_skip_verify && d_vca_s.verify_ca_chain && d_vfull_ok.use_tls && !d_vfull_ok.insecure_skip_verify
+    _ -> false
+  end
+  # SASLPrep & EscapeSASLName
+  let sp_ok = saslprep_bytes(b"I\xc2\xadXfoo\xc2\xa0bar")
+  let sp_bad = saslprep_bytes(b"\xff\xfe")
+  let sp_proh = saslprep_bytes(b"\xf3\xa0\x80\xa0")
+  let esc_ok = escape_sasl_name_bytes(b"u\xc2\xadser,1=2")
+  let sasl_ok: Bool = match (sp_ok.err, sp_bad.err, sp_proh.err, esc_ok.err)
+    (AuthOk, AuthInvalidUTF8, AuthProhibitedCharacter, AuthOk) -> sp_ok.value.eq("IXfoo bar") && esc_ok.value.eq("user=2C1=3D2")
+    _ -> false
+  end
+  # SCRAM state machine & attribute parser
+  let opt_bad = validate_scram_options(5000i64, 4000i64, true, "abc")
+  let cf = scram_client_first(SCRAMState.ScramInit, "user", "rOprNGfwEbeRWgbNEkqO")
+  let sf = scram_parse_server_first(cf.next_state, "r=rOprNGfwEbeRWgbNEkqO%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0,s=W22ZaJ0SNY7soEsUEjb6gQ==,i=4096", "rOprNGfwEbeRWgbNEkqO", cf.client_first_bare, 4096i64, 2000000i64)
+  let sf_m = scram_parse_server_first(cf.next_state, "m=ext,r=rOprNGfwEbeRWgbNEkqOsrv,s=W22ZaJ0SNY7soEsUEjb6gQ==,i=4096", "rOprNGfwEbeRWgbNEkqO", cf.client_first_bare, 4096i64, 2000000i64)
+  let sf_lead0 = scram_parse_server_first(cf.next_state, "r=rOprNGfwEbeRWgbNEkqOsrv,s=W22ZaJ0SNY7soEsUEjb6gQ==,i=04096", "rOprNGfwEbeRWgbNEkqO", cf.client_first_bare, 4096i64, 2000000i64)
+  let sfin_err = scram_parse_server_final(SCRAMState.ScramFinalSent, "e=invalid-proof")
+  let sfin_ok = scram_parse_server_final(SCRAMState.ScramFinalSent, "v=6rriTRBi23WpRR/wtup+mMhUZUn/dB5nLTJRsjl95G4=")
+  let scram_ok: Bool = match (opt_bad, cf.err, sf.err, sf_m.err, sf_lead0.err, sfin_err.err, sfin_ok.err)
+    (AuthInvalidIterations, AuthOk, AuthOk, AuthUnsupportedExtension, AuthInvalidIterations, AuthSCRAMServerError, AuthOk) -> cf.client_first.eq("n,,n=user,r=rOprNGfwEbeRWgbNEkqO") && sf.iterations == 4096i64 && sfin_err.server_err_reason.eq("invalid-proof")
+    _ -> false
+  end
+  pkt_ok && resp_s && resp_n && resp_bad && tls_ok && sasl_ok && scram_ok && unused == 0i64
+end

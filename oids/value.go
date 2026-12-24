@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"math"
 	"time"
+
+	"github.com/WillBeebe/pgwire/oids/internal/farioids"
 )
 
 // Sentinel errors returned by PostgreSQL OID codecs.
@@ -65,17 +67,35 @@ func WireFromBytes(format Format, raw []byte) WireValue {
 	return NonNullWire(format, raw)
 }
 
+func fariErrToGo(code farioids.OidErr, ctx string) error {
+	switch code.Tag {
+	case "OidNullValue":
+		return ErrNullValue
+	case "OidUnknownOID":
+		return fmt.Errorf("%w: %s", ErrUnknownOID, ctx)
+	case "OidInvalidFormat":
+		return fmt.Errorf("%w: %s", ErrInvalidFormat, ctx)
+	case "OidInvalidLength":
+		return fmt.Errorf("%w: %s", ErrInvalidLength, ctx)
+	case "OidInvalidValue":
+		return fmt.Errorf("%w: %s", ErrInvalidValue, ctx)
+	case "OidOverflow":
+		return fmt.Errorf("%w: %s", ErrOverflow, ctx)
+	case "OidTypeMismatch":
+		return fmt.Errorf("%w: %s", ErrTypeMismatch, ctx)
+	default:
+		return nil
+	}
+}
+
 // AppendWireField encodes w as a PostgreSQL v3 4-byte length-prefixed field
 // (-1 for SQL NULL, otherwise len(w.Raw) followed by payload bytes).
 func AppendWireField(dst []byte, w WireValue) ([]byte, error) {
-	if !w.Format.Valid() {
-		return nil, fmt.Errorf("%w: %d", ErrInvalidFormat, w.Format)
+	if err := fariErrToGo(farioids.CheckWireWrite(int16(w.Format), w.IsNull, uint64(len(w.Raw))), fmt.Sprintf("format=%d len=%d", w.Format, len(w.Raw))); err != nil {
+		return nil, err
 	}
 	if w.IsNull {
 		return binary.BigEndian.AppendUint32(dst, math.MaxUint32), nil
-	}
-	if len(w.Raw) > math.MaxInt32 {
-		return nil, fmt.Errorf("%w: payload length %d exceeds int32", ErrOverflow, len(w.Raw))
 	}
 	dst = binary.BigEndian.AppendUint32(dst, uint32(int32(len(w.Raw))))
 	return append(dst, w.Raw...), nil
@@ -84,24 +104,19 @@ func AppendWireField(dst []byte, w WireValue) ([]byte, error) {
 // ReadWireField decodes a single PostgreSQL v3 4-byte length-prefixed field
 // from src, returning the WireValue and remaining unread bytes.
 func ReadWireField(src []byte, format Format) (WireValue, []byte, error) {
-	if !format.Valid() {
-		return WireValue{}, nil, fmt.Errorf("%w: %d", ErrInvalidFormat, format)
+	var lenI32 int32
+	if len(src) >= 4 {
+		lenI32 = int32(binary.BigEndian.Uint32(src[:4]))
 	}
-	if len(src) < 4 {
-		return WireValue{}, nil, fmt.Errorf("%w: need 4-byte length prefix, got %d", ErrInvalidLength, len(src))
+	hdr := farioids.ValidateWireRead(uint64(len(src)), lenI32, int16(format))
+	if err := fariErrToGo(hdr.Err, fmt.Sprintf("format=%d src=%d len=%d", format, len(src), lenI32)); err != nil {
+		return WireValue{}, nil, err
 	}
-	n := int32(binary.BigEndian.Uint32(src[:4]))
 	rest := src[4:]
-	if n == -1 {
+	if hdr.IsNull {
 		return NullWire(format), rest, nil
 	}
-	if n < -1 {
-		return WireValue{}, nil, fmt.Errorf("%w: negative field length %d", ErrInvalidLength, n)
-	}
-	length := int(n)
-	if len(rest) < length {
-		return WireValue{}, nil, fmt.Errorf("%w: expected %d payload bytes, got %d", ErrInvalidLength, length, len(rest))
-	}
+	length := int(hdr.PayloadLen)
 	return NonNullWire(format, rest[:length]), rest[length:], nil
 }
 
