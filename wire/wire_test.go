@@ -12,6 +12,9 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
+
+	"github.com/WillBeebe/pgwire/wire/internal/fariwire"
 )
 
 func TestStartupMessageRoundTripsAndWireBytes(t *testing.T) {
@@ -1387,5 +1390,363 @@ func TestConcurrentWritersAndFullDuplexRace(t *testing.T) {
 		if err != nil {
 			t.Fatalf("concurrent net.Pipe error: %v", err)
 		}
+	}
+}
+
+func TestDocumentedCapsAndCapPlusOne(t *testing.T) {
+	t.Run("default_max_frame_size_cap_and_cap_plus_one", func(t *testing.T) {
+		// Exact DefaultMaxFrameSize tagged frame (1 tag + 4 length + (DefaultMaxFrameSize-4) payload).
+		buf := make([]byte, 1+DefaultMaxFrameSize)
+		buf[0] = TagCopyData
+		binary.BigEndian.PutUint32(buf[1:5], uint32(DefaultMaxFrameSize))
+		tag, payload, rest, err := DecodeFrame(buf, 0)
+		if err != nil {
+			t.Fatalf("DecodeFrame at exact DefaultMaxFrameSize failed: %v", err)
+		}
+		if tag != TagCopyData || len(payload) != DefaultMaxFrameSize-4 || len(rest) != 0 {
+			t.Fatalf("unexpected DecodeFrame at cap: tag=%q len=%d rest=%d", tag, len(payload), len(rest))
+		}
+
+		// Cap + 1 header must reject with ErrFrameTooLarge.
+		var overHdr [5]byte
+		overHdr[0] = TagCopyData
+		binary.BigEndian.PutUint32(overHdr[1:5], uint32(DefaultMaxFrameSize+1))
+		if _, _, _, err := DecodeFrame(overHdr[:], 0); !errors.Is(err, ErrFrameTooLarge) {
+			t.Fatalf("DecodeFrame(cap+1) err = %v, want ErrFrameTooLarge", err)
+		}
+		if _, _, err := ReadFrame(&headerOnlyReader{hdr: overHdr[:]}, 0); !errors.Is(err, ErrFrameTooLarge) {
+			t.Fatalf("ReadFrame(cap+1) err = %v, want ErrFrameTooLarge", err)
+		}
+
+		// Exact DefaultMaxFrameSize startup frame (4 length + (DefaultMaxFrameSize-4) payload).
+		startupBuf := buf[:DefaultMaxFrameSize]
+		binary.BigEndian.PutUint32(startupBuf[0:4], uint32(DefaultMaxFrameSize))
+		sPayload, sRest, err := DecodeStartupFrame(startupBuf, 0)
+		if err != nil {
+			t.Fatalf("DecodeStartupFrame at exact DefaultMaxFrameSize failed: %v", err)
+		}
+		if len(sPayload) != DefaultMaxFrameSize-4 || len(sRest) != 0 {
+			t.Fatalf("unexpected DecodeStartupFrame at cap: len=%d rest=%d", len(sPayload), len(sRest))
+		}
+
+		var overStartup [4]byte
+		binary.BigEndian.PutUint32(overStartup[:], uint32(DefaultMaxFrameSize+1))
+		if _, _, err := DecodeStartupFrame(overStartup[:], 0); !errors.Is(err, ErrFrameTooLarge) {
+			t.Fatalf("DecodeStartupFrame(cap+1) err = %v, want ErrFrameTooLarge", err)
+		}
+		if _, err := ReadStartupFrame(&headerOnlyReader{hdr: overStartup[:]}, 0); !errors.Is(err, ErrFrameTooLarge) {
+			t.Fatalf("ReadStartupFrame(cap+1) err = %v, want ErrFrameTooLarge", err)
+		}
+	})
+
+	t.Run("custom_frame_cap_and_cap_plus_one", func(t *testing.T) {
+		const capLen = 64
+		var dst bytes.Buffer
+		w, err := NewWriterWithLimit(&dst, capLen)
+		if err != nil {
+			t.Fatalf("NewWriterWithLimit(%d) failed: %v", capLen, err)
+		}
+		// Tagged payload of capLen-4 => frame length == capLen (OK).
+		if err := w.WriteFrame(TagCopyData, make([]byte, capLen-4)); err != nil {
+			t.Fatalf("WriteFrame at cap failed: %v", err)
+		}
+		// Tagged payload of capLen-3 => frame length == capLen+1 (ErrFrameTooLarge).
+		if err := w.WriteFrame(TagCopyData, make([]byte, capLen-3)); !errors.Is(err, ErrFrameTooLarge) {
+			t.Fatalf("WriteFrame at cap+1 err = %v, want ErrFrameTooLarge", err)
+		}
+		// Startup payload of capLen-4 => frame length == capLen (OK).
+		if err := w.WriteStartupFrame(make([]byte, capLen-4)); err != nil {
+			t.Fatalf("WriteStartupFrame at cap failed: %v", err)
+		}
+		// Startup payload of capLen-3 => frame length == capLen+1 (ErrFrameTooLarge).
+		if err := w.WriteStartupFrame(make([]byte, capLen-3)); !errors.Is(err, ErrFrameTooLarge) {
+			t.Fatalf("WriteStartupFrame at cap+1 err = %v, want ErrFrameTooLarge", err)
+		}
+		// WriteFrontend / WriteBackend at cap vs cap+1.
+		if err := w.WriteFrontend(&CopyData{Data: make([]byte, capLen-4)}); err != nil {
+			t.Fatalf("WriteFrontend at cap failed: %v", err)
+		}
+		if err := w.WriteFrontend(&CopyData{Data: make([]byte, capLen-3)}); !errors.Is(err, ErrFrameTooLarge) {
+			t.Fatalf("WriteFrontend at cap+1 err = %v, want ErrFrameTooLarge", err)
+		}
+		if err := w.WriteBackend(&CopyData{Data: make([]byte, capLen-4)}); err != nil {
+			t.Fatalf("WriteBackend at cap failed: %v", err)
+		}
+		if err := w.WriteBackend(&CopyData{Data: make([]byte, capLen-3)}); !errors.Is(err, ErrFrameTooLarge) {
+			t.Fatalf("WriteBackend at cap+1 err = %v, want ErrFrameTooLarge", err)
+		}
+	})
+
+	t.Run("int16_count_caps_32767_vs_32768", func(t *testing.T) {
+		const maxI16 = math.MaxInt16
+
+		// Parse.ParameterOIDs: 32767 ok, 32768 and 70000 fail.
+		oidsCap := make([]uint32, maxI16)
+		oidsCap[0] = 23
+		oidsCap[maxI16-1] = 25
+		raw, err := (&Parse{Name: "s", Query: "SELECT 1", ParameterOIDs: oidsCap}).Encode()
+		if err != nil {
+			t.Fatalf("Parse at MaxInt16 encode failed: %v", err)
+		}
+		tag, payload, _, err := DecodeFrame(raw, 0)
+		if err != nil {
+			t.Fatalf("Parse at MaxInt16 frame decode failed: %v", err)
+		}
+		gotFe, err := DecodeFrontend(tag, payload)
+		if err != nil {
+			t.Fatalf("Parse at MaxInt16 decode failed: %v", err)
+		}
+		if len(gotFe.(*Parse).ParameterOIDs) != maxI16 {
+			t.Fatalf("Parse decoded OID count = %d, want %d", len(gotFe.(*Parse).ParameterOIDs), maxI16)
+		}
+		if _, err := (&Parse{ParameterOIDs: make([]uint32, maxI16+1)}).Encode(); !errors.Is(err, ErrMalformedMessage) {
+			t.Fatalf("Parse(MaxInt16+1) err = %v, want ErrMalformedMessage", err)
+		}
+		if _, err := (&Parse{ParameterOIDs: make([]uint32, 70000)}).Encode(); !errors.Is(err, ErrMalformedMessage) {
+			t.Fatalf("Parse(70000) err = %v, want ErrMalformedMessage", err)
+		}
+
+		// Bind: 32767 ok, 32768 fail for format codes and parameters.
+		fmtsCap := make([]int16, maxI16)
+		paramsCap := make([][]byte, maxI16)
+		paramsCap[0] = []byte("a")
+		paramsCap[maxI16-1] = []byte{}
+		bRaw, err := (&Bind{
+			DestinationPortal:    "p",
+			PreparedStatement:    "s",
+			ParameterFormatCodes: fmtsCap,
+			Parameters:           paramsCap,
+			ResultFormatCodes:    fmtsCap,
+		}).Encode()
+		if err != nil {
+			t.Fatalf("Bind at MaxInt16 encode failed: %v", err)
+		}
+		tag, payload, _, err = DecodeFrame(bRaw, 0)
+		if err != nil {
+			t.Fatalf("Bind at MaxInt16 frame decode failed: %v", err)
+		}
+		gotBind, err := DecodeFrontend(tag, payload)
+		if err != nil {
+			t.Fatalf("Bind at MaxInt16 decode failed: %v", err)
+		}
+		if len(gotBind.(*Bind).Parameters) != maxI16 || len(gotBind.(*Bind).ParameterFormatCodes) != maxI16 || len(gotBind.(*Bind).ResultFormatCodes) != maxI16 {
+			t.Fatalf("Bind decoded counts mismatch")
+		}
+		if _, err := (&Bind{ParameterFormatCodes: make([]int16, maxI16+1)}).Encode(); !errors.Is(err, ErrMalformedMessage) {
+			t.Fatalf("Bind param formats (MaxInt16+1) err = %v, want ErrMalformedMessage", err)
+		}
+		if _, err := (&Bind{Parameters: make([][]byte, maxI16+1)}).Encode(); !errors.Is(err, ErrMalformedMessage) {
+			t.Fatalf("Bind params (MaxInt16+1) err = %v, want ErrMalformedMessage", err)
+		}
+		if _, err := (&Bind{ResultFormatCodes: make([]int16, maxI16+1)}).Encode(); !errors.Is(err, ErrMalformedMessage) {
+			t.Fatalf("Bind result formats (MaxInt16+1) err = %v, want ErrMalformedMessage", err)
+		}
+
+		// DataRow: 32767 ok, 32768 fail.
+		drRaw, err := (&DataRow{Values: paramsCap}).Encode()
+		if err != nil {
+			t.Fatalf("DataRow at MaxInt16 encode failed: %v", err)
+		}
+		tag, payload, _, err = DecodeFrame(drRaw, 0)
+		if err != nil {
+			t.Fatalf("DataRow at MaxInt16 frame decode failed: %v", err)
+		}
+		gotDR, err := DecodeBackend(tag, payload)
+		if err != nil {
+			t.Fatalf("DataRow at MaxInt16 decode failed: %v", err)
+		}
+		if len(gotDR.(*DataRow).Values) != maxI16 {
+			t.Fatalf("DataRow decoded count = %d, want %d", len(gotDR.(*DataRow).Values), maxI16)
+		}
+		if _, err := (&DataRow{Values: make([][]byte, maxI16+1)}).Encode(); !errors.Is(err, ErrMalformedMessage) {
+			t.Fatalf("DataRow(MaxInt16+1) err = %v, want ErrMalformedMessage", err)
+		}
+
+		// ParameterDescription: 32767 ok, 32768 fail.
+		pdRaw, err := (&ParameterDescription{ParameterOIDs: oidsCap}).Encode()
+		if err != nil {
+			t.Fatalf("ParameterDescription at MaxInt16 encode failed: %v", err)
+		}
+		tag, payload, _, err = DecodeFrame(pdRaw, 0)
+		if err != nil {
+			t.Fatalf("ParameterDescription frame decode failed: %v", err)
+		}
+		gotPD, err := DecodeBackend(tag, payload)
+		if err != nil {
+			t.Fatalf("ParameterDescription decode failed: %v", err)
+		}
+		if len(gotPD.(*ParameterDescription).ParameterOIDs) != maxI16 {
+			t.Fatalf("ParameterDescription count = %d, want %d", len(gotPD.(*ParameterDescription).ParameterOIDs), maxI16)
+		}
+		if _, err := (&ParameterDescription{ParameterOIDs: make([]uint32, maxI16+1)}).Encode(); !errors.Is(err, ErrMalformedMessage) {
+			t.Fatalf("ParameterDescription(MaxInt16+1) err = %v, want ErrMalformedMessage", err)
+		}
+
+		// RowDescription: 32767 ok, 32768 fail.
+		fieldsCap := make([]FieldDescription, maxI16)
+		fieldsCap[0] = FieldDescription{Name: "c0", TypeOID: 25, Format: FormatText}
+		fieldsCap[maxI16-1] = FieldDescription{Name: "clast", TypeOID: 23, Format: FormatBinary}
+		rdRaw, err := (&RowDescription{Fields: fieldsCap}).Encode()
+		if err != nil {
+			t.Fatalf("RowDescription at MaxInt16 encode failed: %v", err)
+		}
+		tag, payload, _, err = DecodeFrame(rdRaw, 0)
+		if err != nil {
+			t.Fatalf("RowDescription frame decode failed: %v", err)
+		}
+		gotRD, err := DecodeBackend(tag, payload)
+		if err != nil {
+			t.Fatalf("RowDescription decode failed: %v", err)
+		}
+		if len(gotRD.(*RowDescription).Fields) != maxI16 {
+			t.Fatalf("RowDescription count = %d, want %d", len(gotRD.(*RowDescription).Fields), maxI16)
+		}
+		if _, err := (&RowDescription{Fields: make([]FieldDescription, maxI16+1)}).Encode(); !errors.Is(err, ErrMalformedMessage) {
+			t.Fatalf("RowDescription(MaxInt16+1) err = %v, want ErrMalformedMessage", err)
+		}
+
+		// Copy*Response: 32767 ok, 32768 fail.
+		ciRaw, err := (&CopyInResponse{OverallFormat: 0, ColumnFormats: fmtsCap}).Encode()
+		if err != nil {
+			t.Fatalf("CopyInResponse at MaxInt16 encode failed: %v", err)
+		}
+		tag, payload, _, err = DecodeFrame(ciRaw, 0)
+		if err != nil {
+			t.Fatalf("CopyInResponse frame decode failed: %v", err)
+		}
+		gotCI, err := DecodeBackend(tag, payload)
+		if err != nil {
+			t.Fatalf("CopyInResponse decode failed: %v", err)
+		}
+		if len(gotCI.(*CopyInResponse).ColumnFormats) != maxI16 {
+			t.Fatalf("CopyInResponse count = %d, want %d", len(gotCI.(*CopyInResponse).ColumnFormats), maxI16)
+		}
+		if _, err := (&CopyInResponse{ColumnFormats: make([]int16, maxI16+1)}).Encode(); !errors.Is(err, ErrMalformedMessage) {
+			t.Fatalf("CopyInResponse(MaxInt16+1) err = %v, want ErrMalformedMessage", err)
+		}
+		if _, err := (&CopyOutResponse{ColumnFormats: make([]int16, maxI16+1)}).Encode(); !errors.Is(err, ErrMalformedMessage) {
+			t.Fatalf("CopyOutResponse(MaxInt16+1) err = %v, want ErrMalformedMessage", err)
+		}
+		if _, err := (&CopyBothResponse{ColumnFormats: make([]int16, maxI16+1)}).Encode(); !errors.Is(err, ErrMalformedMessage) {
+			t.Fatalf("CopyBothResponse(MaxInt16+1) err = %v, want ErrMalformedMessage", err)
+		}
+	})
+}
+
+func TestUTF8Safety(t *testing.T) {
+	t.Run("multibyte_utf8_roundtrip", func(t *testing.T) {
+		feMsgs := []FrontendMessage{
+			&StartupMessage{ProtocolVersion: ProtocolVersion3, Parameters: map[string]string{"user": "αβγ", "database": "日本語db"}},
+			&Query{Query: "SELECT 'café 🚀'"},
+			&Parse{Name: "stmt_λ", Query: "SELECT $1::text -- 日本語"},
+			&Bind{DestinationPortal: "portal_π", PreparedStatement: "stmt_λ", Parameters: [][]byte{[]byte("raw\xff\x00bytes")}},
+		}
+		for _, m := range feMsgs {
+			raw, err := EncodeFrontend(m)
+			if err != nil {
+				t.Fatalf("EncodeFrontend(%T) failed: %v", m, err)
+			}
+			var got FrontendMessage
+			if m.MessageType() == 0 {
+				p, _, err := DecodeStartupFrame(raw, 0)
+				if err != nil {
+					t.Fatalf("DecodeStartupFrame(%T) failed: %v", m, err)
+				}
+				got, err = DecodeStartup(p)
+				if err != nil {
+					t.Fatalf("DecodeStartup(%T) failed: %v", m, err)
+				}
+			} else {
+				tag, p, _, err := DecodeFrame(raw, 0)
+				if err != nil {
+					t.Fatalf("DecodeFrame(%T) failed: %v", m, err)
+				}
+				got, err = DecodeFrontend(tag, p)
+				if err != nil {
+					t.Fatalf("DecodeFrontend(%T) failed: %v", m, err)
+				}
+			}
+			if !reflect.DeepEqual(got, m) {
+				t.Fatalf("UTF-8 round-trip mismatch for %T:\ngot:  %#v\nwant: %#v", m, got, m)
+			}
+		}
+
+		beMsgs := []BackendMessage{
+			&CommandComplete{CommandTag: "SELECT 日本語"},
+			&ParameterStatus{Name: "application_name", Value: "catena-🚀"},
+			&NotificationResponse{PID: 7, Channel: "chan_λ", Payload: "café"},
+			&RowDescription{Fields: []FieldDescription{{Name: "col_日本語", TypeOID: 25}}},
+			&PGError{Severity: "ERROR", Code: "42P01", Message: "テーブルが存在しません"},
+			&NoticeResponse{Severity: "NOTICE", Message: "café notice"},
+		}
+		for _, m := range beMsgs {
+			raw, err := EncodeBackend(m)
+			if err != nil {
+				t.Fatalf("EncodeBackend(%T) failed: %v", m, err)
+			}
+			tag, p, _, err := DecodeFrame(raw, 0)
+			if err != nil {
+				t.Fatalf("DecodeFrame(%T) failed: %v", m, err)
+			}
+			got, err := DecodeBackend(tag, p)
+			if err != nil {
+				t.Fatalf("DecodeBackend(%T) failed: %v", m, err)
+			}
+			if !reflect.DeepEqual(got, m) {
+				t.Fatalf("UTF-8 round-trip mismatch for %T:\ngot:  %#v\nwant: %#v", m, got, m)
+			}
+		}
+	})
+
+	t.Run("invalid_utf8_rejected_on_encode_and_decode", func(t *testing.T) {
+		badStr := "bad\xffutf8"
+		if _, err := (&Query{Query: badStr}).Encode(); !errors.Is(err, ErrMalformedMessage) {
+			t.Fatalf("Query invalid UTF-8 encode err = %v, want ErrMalformedMessage", err)
+		}
+		if _, err := (&CommandComplete{CommandTag: badStr}).Encode(); !errors.Is(err, ErrMalformedMessage) {
+			t.Fatalf("CommandComplete invalid UTF-8 encode err = %v, want ErrMalformedMessage", err)
+		}
+		if _, err := (&PGError{Severity: "ERROR", Message: badStr}).Encode(); !errors.Is(err, ErrMalformedMessage) {
+			t.Fatalf("PGError invalid UTF-8 encode err = %v, want ErrMalformedMessage", err)
+		}
+		if _, err := (&NoticeResponse{Severity: "NOTICE", Message: badStr}).Encode(); !errors.Is(err, ErrMalformedMessage) {
+			t.Fatalf("NoticeResponse invalid UTF-8 encode err = %v, want ErrMalformedMessage", err)
+		}
+
+		// Invalid UTF-8 bytes in wire payloads must fail decode with ErrMalformedMessage.
+		if _, err := DecodeFrontend(TagQuery, []byte{0xff, 0x00}); !errors.Is(err, ErrMalformedMessage) {
+			t.Fatalf("DecodeFrontend(Query, bad UTF-8) err = %v, want ErrMalformedMessage", err)
+		}
+		if _, err := DecodePasswordMessage([]byte{0xfe, 0x00}); !errors.Is(err, ErrMalformedMessage) {
+			t.Fatalf("DecodePasswordMessage(bad UTF-8) err = %v, want ErrMalformedMessage", err)
+		}
+		if _, err := DecodeBackend(TagCommandComplete, []byte{0xff, 0x00}); !errors.Is(err, ErrMalformedMessage) {
+			t.Fatalf("DecodeBackend(CommandComplete, bad UTF-8) err = %v, want ErrMalformedMessage", err)
+		}
+		if _, err := DecodeBackend(TagErrorResponse, []byte{'M', 0xff, 0x00, 0x00}); !errors.Is(err, ErrMalformedMessage) {
+			t.Fatalf("DecodeBackend(ErrorResponse, bad UTF-8) err = %v, want ErrMalformedMessage", err)
+		}
+		if _, err := DecodeBackend(TagNoticeResponse, []byte{'M', 0xff, 0x00, 0x00}); !errors.Is(err, ErrMalformedMessage) {
+			t.Fatalf("DecodeBackend(NoticeResponse, bad UTF-8) err = %v, want ErrMalformedMessage", err)
+		}
+
+		// PGError.Error() and NoticeResponse.String() must never panic on invalid UTF-8 and always produce valid UTF-8.
+		errStr := (&PGError{Severity: "ERROR", Code: "XX000", Message: badStr}).Error()
+		if !utf8.ValidString(errStr) || !strings.Contains(errStr, "ERROR:") || !strings.Contains(errStr, "XX000") {
+			t.Fatalf("PGError.Error() on invalid UTF-8 = %q, want valid sanitized UTF-8", errStr)
+		}
+		notStr := (&NoticeResponse{Severity: "NOTICE", Message: badStr}).String()
+		if !utf8.ValidString(notStr) || !strings.Contains(notStr, "NOTICE:") {
+			t.Fatalf("NoticeResponse.String() on invalid UTF-8 = %q, want valid sanitized UTF-8", notStr)
+		}
+	})
+}
+
+func TestFariWireDirectVerification(t *testing.T) {
+	if ok, err := fariwire.TryTestFrameCaps(); err != nil || !ok {
+		t.Fatalf("fariwire.TryTestFrameCaps() = (%v, %v), want (true, nil)", ok, err)
+	}
+	if ok, err := fariwire.TryTestWireRoundtrips(); err != nil || !ok {
+		t.Fatalf("fariwire.TryTestWireRoundtrips() = (%v, %v), want (true, nil)", ok, err)
 	}
 }

@@ -1,14 +1,12 @@
 package wire
 
 import (
-	"bytes"
-	"encoding/binary"
 	"fmt"
 	"io"
-	"math"
-	"strings"
 	"sync"
 	"sync/atomic"
+
+	"github.com/WillBeebe/pgwire/wire/internal/fariwire"
 )
 
 const (
@@ -139,19 +137,14 @@ func EncodeBackend(msg BackendMessage) ([]byte, error) {
 }
 
 func resolveMaxFrameSize(maxSize int, minAllowed int) (int, error) {
-	if maxSize == 0 {
-		if DefaultMaxFrameSize < minAllowed {
-			return minAllowed, nil
-		}
-		return DefaultMaxFrameSize, nil
+	out, err := fariwire.TryResolveMaxFrameSize(int64(maxSize), int64(minAllowed))
+	if err != nil {
+		return 0, wrapFariTrap(err)
 	}
-	if maxSize < minAllowed {
-		return 0, fmt.Errorf("%w: max frame size %d < minimum %d", ErrInvalidFrameLength, maxSize, minAllowed)
+	if !out.Ok {
+		return 0, mapFariError(out.ErrCode, out.ErrMsg)
 	}
-	if maxSize > math.MaxInt32 {
-		return math.MaxInt32, nil
-	}
-	return maxSize, nil
+	return int(out.Val), nil
 }
 
 // ReadFrame reads a single tagged PostgreSQL wire frame (1-byte tag + 4-byte
@@ -166,24 +159,21 @@ func ReadFrame(r io.Reader, maxSize int) (byte, []byte, error) {
 	if _, err := io.ReadFull(r, hdr[:]); err != nil {
 		return 0, nil, err
 	}
-	tag := hdr[0]
-	rawLen := binary.BigEndian.Uint32(hdr[1:5])
-	length := int32(rawLen)
-	if length < MinFrameSize {
-		return 0, nil, fmt.Errorf("%w: tagged frame length %d < %d", ErrInvalidFrameLength, length, MinFrameSize)
+	info, err := fariwire.TryValidateTaggedFrameHeader(hdr[:], int64(limit))
+	if err != nil {
+		return 0, nil, wrapFariTrap(err)
 	}
-	if int(length) > limit {
-		return 0, nil, fmt.Errorf("%w: frame length %d exceeds limit %d", ErrFrameTooLarge, length, limit)
+	if !info.Ok {
+		return 0, nil, mapFariError(info.ErrCode, info.ErrMsg)
 	}
-	payloadLen := int(length) - 4
-	if payloadLen == 0 {
-		return tag, nil, nil
+	if info.PayloadLen == 0 {
+		return info.Tag, nil, nil
 	}
-	payload := make([]byte, payloadLen)
+	payload := make([]byte, info.PayloadLen)
 	if _, err := io.ReadFull(r, payload); err != nil {
 		return 0, nil, err
 	}
-	return tag, payload, nil
+	return info.Tag, payload, nil
 }
 
 // ReadStartupFrame reads a single untagged PostgreSQL startup-style frame
@@ -198,16 +188,14 @@ func ReadStartupFrame(r io.Reader, maxSize int) ([]byte, error) {
 	if _, err := io.ReadFull(r, hdr[:]); err != nil {
 		return nil, err
 	}
-	rawLen := binary.BigEndian.Uint32(hdr[:])
-	length := int32(rawLen)
-	if length < MinStartupFrameSize {
-		return nil, fmt.Errorf("%w: startup frame length %d < %d", ErrInvalidFrameLength, length, MinStartupFrameSize)
+	info, err := fariwire.TryValidateStartupFrameHeader(hdr[:], int64(limit))
+	if err != nil {
+		return nil, wrapFariTrap(err)
 	}
-	if int(length) > limit {
-		return nil, fmt.Errorf("%w: startup frame length %d exceeds limit %d", ErrFrameTooLarge, length, limit)
+	if !info.Ok {
+		return nil, mapFariError(info.ErrCode, info.ErrMsg)
 	}
-	payloadLen := int(length) - 4
-	payload := make([]byte, payloadLen)
+	payload := make([]byte, info.PayloadLen)
 	if _, err := io.ReadFull(r, payload); err != nil {
 		return nil, err
 	}
@@ -217,74 +205,63 @@ func ReadStartupFrame(r io.Reader, maxSize int) ([]byte, error) {
 // DecodeFrame extracts one tagged wire frame from the start of data without
 // copying, returning the tag, payload slice, remaining bytes, and any framing error.
 func DecodeFrame(data []byte, maxSize int) (tag byte, payload []byte, rest []byte, err error) {
-	limit, err := resolveMaxFrameSize(maxSize, MinFrameSize)
-	if err != nil {
-		return 0, nil, nil, err
+	hdr := data
+	if len(hdr) > 5 {
+		hdr = data[:5]
 	}
-	if len(data) < 5 {
-		return 0, nil, nil, io.ErrUnexpectedEOF
+	info, trapErr := fariwire.TryInspectTaggedFrame(hdr, int64(len(data)), int64(maxSize))
+	if trapErr != nil {
+		return 0, nil, nil, wrapFariTrap(trapErr)
 	}
-	tag = data[0]
-	length := int32(binary.BigEndian.Uint32(data[1:5]))
-	if length < MinFrameSize {
-		return 0, nil, nil, fmt.Errorf("%w: tagged frame length %d < %d", ErrInvalidFrameLength, length, MinFrameSize)
+	if !info.Ok {
+		return 0, nil, nil, mapFariError(info.ErrCode, info.ErrMsg)
 	}
-	if int(length) > limit {
-		return 0, nil, nil, fmt.Errorf("%w: frame length %d exceeds limit %d", ErrFrameTooLarge, length, limit)
-	}
-	total := 1 + int(length)
-	if len(data) < total {
-		return 0, nil, nil, io.ErrUnexpectedEOF
-	}
-	return tag, data[5:total], data[total:], nil
+	return info.Tag, data[info.PayloadStart:info.TotalLen], data[info.TotalLen:], nil
 }
 
 // DecodeStartupFrame extracts one untagged startup-style frame from the start of data.
 func DecodeStartupFrame(data []byte, maxSize int) (payload []byte, rest []byte, err error) {
-	limit, err := resolveMaxFrameSize(maxSize, MinStartupFrameSize)
-	if err != nil {
-		return nil, nil, err
+	hdr := data
+	if len(hdr) > 4 {
+		hdr = data[:4]
 	}
-	if len(data) < 4 {
-		return nil, nil, io.ErrUnexpectedEOF
+	info, trapErr := fariwire.TryInspectStartupFrame(hdr, int64(len(data)), int64(maxSize))
+	if trapErr != nil {
+		return nil, nil, wrapFariTrap(trapErr)
 	}
-	length := int32(binary.BigEndian.Uint32(data[:4]))
-	if length < MinStartupFrameSize {
-		return nil, nil, fmt.Errorf("%w: startup frame length %d < %d", ErrInvalidFrameLength, length, MinStartupFrameSize)
+	if !info.Ok {
+		return nil, nil, mapFariError(info.ErrCode, info.ErrMsg)
 	}
-	if int(length) > limit {
-		return nil, nil, fmt.Errorf("%w: startup frame length %d exceeds limit %d", ErrFrameTooLarge, length, limit)
-	}
-	total := int(length)
-	if len(data) < total {
-		return nil, nil, io.ErrUnexpectedEOF
-	}
-	return data[4:total], data[total:], nil
+	return data[info.PayloadStart:info.TotalLen], data[info.TotalLen:], nil
 }
 
 // WriteFrame writes a tagged PostgreSQL wire frame to w.
 func WriteFrame(w io.Writer, tag byte, payload []byte) error {
-	if int64(len(payload))+4 > math.MaxInt32 {
-		return fmt.Errorf("%w: payload length %d overflows int32", ErrFrameTooLarge, len(payload))
+	hdr, err := fariwire.TryBuildTaggedFrameHeader(tag, int64(len(payload)), 0)
+	if err != nil {
+		return wrapFariTrap(err)
 	}
-	buf := make([]byte, 5+len(payload))
-	buf[0] = tag
-	binary.BigEndian.PutUint32(buf[1:5], uint32(4+len(payload)))
-	copy(buf[5:], payload)
+	if !hdr.Ok {
+		return mapFariError(hdr.ErrCode, hdr.ErrMsg)
+	}
+	buf := make([]byte, 0, len(hdr.Data)+len(payload))
+	buf = append(buf, hdr.Data...)
+	buf = append(buf, payload...)
 	return writeAll(w, buf)
 }
 
 // WriteStartupFrame writes an untagged startup-style frame to w.
 func WriteStartupFrame(w io.Writer, payload []byte) error {
-	if len(payload) < 4 {
-		return fmt.Errorf("%w: startup payload length %d < 4", ErrInvalidFrameLength, len(payload))
+	hdr, err := fariwire.TryBuildStartupFrameHeader(int64(len(payload)), 0)
+	if err != nil {
+		return wrapFariTrap(err)
 	}
-	if int64(len(payload))+4 > math.MaxInt32 {
-		return fmt.Errorf("%w: startup payload length %d overflows int32", ErrFrameTooLarge, len(payload))
+	if !hdr.Ok {
+		return mapFariError(hdr.ErrCode, hdr.ErrMsg)
 	}
-	buf := make([]byte, 4+len(payload))
-	binary.BigEndian.PutUint32(buf[:4], uint32(4+len(payload)))
-	copy(buf[4:], payload)
+	buf := make([]byte, 0, len(hdr.Data)+len(payload))
+	buf = append(buf, hdr.Data...)
+	buf = append(buf, payload...)
 	return writeAll(w, buf)
 }
 
@@ -294,24 +271,23 @@ func ReadSSLResponse(r io.Reader) (bool, error) {
 	if _, err := io.ReadFull(r, b[:]); err != nil {
 		return false, err
 	}
-	switch b[0] {
-	case SSLAllowed:
-		return true, nil
-	case SSLRejected:
-		return false, nil
-	default:
-		return false, fmt.Errorf("%w: unexpected SSL response byte %q", ErrMalformedMessage, b[0])
+	out, err := fariwire.TryDecodeSslResponse(b[0])
+	if err != nil {
+		return false, wrapFariTrap(err)
 	}
+	if !out.Ok {
+		return false, mapFariError(out.ErrCode, out.ErrMsg)
+	}
+	return out.Supported, nil
 }
 
 // WriteSSLResponse writes the single-byte server response ('S' or 'N') to an SSLRequest.
 func WriteSSLResponse(w io.Writer, supported bool) error {
-	var b [1]byte
-	if supported {
-		b[0] = SSLAllowed
-	} else {
-		b[0] = SSLRejected
+	code, err := fariwire.TryEncodeSslResponse(supported)
+	if err != nil {
+		return wrapFariTrap(err)
 	}
+	b := [1]byte{code}
 	return writeAll(w, b[:])
 }
 
@@ -469,32 +445,46 @@ func (w *Writer) SetMaxFrameSize(maxSize int) error {
 // WriteFrame writes a raw tagged PostgreSQL frame enforcing MaxFrameSize.
 func (w *Writer) WriteFrame(tag byte, payload []byte) error {
 	limit := w.MaxFrameSize()
-	if int64(len(payload))+4 > int64(limit) {
-		return fmt.Errorf("%w: frame length %d exceeds limit %d", ErrFrameTooLarge, int64(len(payload))+4, limit)
+	hdr, err := fariwire.TryBuildTaggedFrameHeader(tag, int64(len(payload)), int64(limit))
+	if err != nil {
+		return wrapFariTrap(err)
+	}
+	if !hdr.Ok {
+		return mapFariError(hdr.ErrCode, hdr.ErrMsg)
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	w.buf = append(w.buf[:0], tag, 0, 0, 0, 0)
-	binary.BigEndian.PutUint32(w.buf[1:5], uint32(4+len(payload)))
+	w.buf = append(w.buf[:0], hdr.Data...)
 	w.buf = append(w.buf, payload...)
 	return writeAll(w.w, w.buf)
 }
 
 // WriteStartupFrame writes a raw untagged startup frame enforcing MaxFrameSize.
 func (w *Writer) WriteStartupFrame(payload []byte) error {
-	if len(payload) < 4 {
-		return fmt.Errorf("%w: startup payload length %d < 4", ErrInvalidFrameLength, len(payload))
-	}
 	limit := w.MaxFrameSize()
-	if int64(len(payload))+4 > int64(limit) {
-		return fmt.Errorf("%w: startup frame length %d exceeds limit %d", ErrFrameTooLarge, int64(len(payload))+4, limit)
+	hdr, err := fariwire.TryBuildStartupFrameHeader(int64(len(payload)), int64(limit))
+	if err != nil {
+		return wrapFariTrap(err)
+	}
+	if !hdr.Ok {
+		return mapFariError(hdr.ErrCode, hdr.ErrMsg)
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	w.buf = append(w.buf[:0], 0, 0, 0, 0)
-	binary.BigEndian.PutUint32(w.buf[:4], uint32(4+len(payload)))
+	w.buf = append(w.buf[:0], hdr.Data...)
 	w.buf = append(w.buf, payload...)
 	return writeAll(w.w, w.buf)
+}
+
+func checkFrameWriteLimit(frameLen int, limit int) error {
+	out, err := fariwire.TryCheckFrameLenLimit(int64(frameLen), int64(limit))
+	if err != nil {
+		return wrapFariTrap(err)
+	}
+	if !out.Ok {
+		return mapFariError(out.ErrCode, out.ErrMsg)
+	}
+	return nil
 }
 
 // WriteFrontend serializes and writes one or more frontend messages in a single
@@ -521,8 +511,8 @@ func (w *Writer) WriteFrontend(msgs ...FrontendMessage) error {
 		if msg.MessageType() != 0 {
 			frameLen--
 		}
-		if frameLen > limit {
-			return fmt.Errorf("%w: frame length %d exceeds limit %d", ErrFrameTooLarge, frameLen, limit)
+		if err := checkFrameWriteLimit(frameLen, limit); err != nil {
+			return err
 		}
 	}
 	return writeAll(w.w, w.buf)
@@ -549,112 +539,9 @@ func (w *Writer) WriteBackend(msgs ...BackendMessage) error {
 		}
 		w.buf = next
 		frameLen := len(w.buf) - prev - 1
-		if frameLen > limit {
-			return fmt.Errorf("%w: frame length %d exceeds limit %d", ErrFrameTooLarge, frameLen, limit)
+		if err := checkFrameWriteLimit(frameLen, limit); err != nil {
+			return err
 		}
 	}
 	return writeAll(w.w, w.buf)
-}
-
-// Internal binary helpers used by message encoders and decoders.
-
-func appendEmptyFrame(dst []byte, tag byte) []byte {
-	return append(dst, tag, 0, 0, 0, 4)
-}
-
-func appendTaggedFrame(dst []byte, tag byte, build func([]byte) ([]byte, error)) ([]byte, error) {
-	start := len(dst)
-	dst = append(dst, tag, 0, 0, 0, 0)
-	var err error
-	dst, err = build(dst)
-	if err != nil {
-		return nil, err
-	}
-	frameLen := len(dst) - start - 1
-	if frameLen > math.MaxInt32 {
-		return nil, fmt.Errorf("%w: frame length %d overflows int32", ErrFrameTooLarge, frameLen)
-	}
-	binary.BigEndian.PutUint32(dst[start+1:start+5], uint32(frameLen))
-	return dst, nil
-}
-
-func appendStartupFrame(dst []byte, code int32, build func([]byte) ([]byte, error)) ([]byte, error) {
-	start := len(dst)
-	dst = append(dst, 0, 0, 0, 0)
-	dst = appendInt32(dst, code)
-	if build != nil {
-		var err error
-		dst, err = build(dst)
-		if err != nil {
-			return nil, err
-		}
-	}
-	frameLen := len(dst) - start
-	if frameLen > math.MaxInt32 {
-		return nil, fmt.Errorf("%w: startup frame length %d overflows int32", ErrFrameTooLarge, frameLen)
-	}
-	binary.BigEndian.PutUint32(dst[start:start+4], uint32(frameLen))
-	return dst, nil
-}
-
-func appendCString(dst []byte, s string) ([]byte, error) {
-	if strings.IndexByte(s, 0) >= 0 {
-		return nil, fmt.Errorf("%w: string contains embedded null byte", ErrMalformedMessage)
-	}
-	dst = append(dst, s...)
-	return append(dst, 0), nil
-}
-
-func readCString(b []byte) (string, []byte, error) {
-	idx := bytes.IndexByte(b, 0)
-	if idx < 0 {
-		return "", nil, fmt.Errorf("%w: unterminated string", ErrMalformedMessage)
-	}
-	return string(b[:idx]), b[idx+1:], nil
-}
-
-func appendInt16(dst []byte, v int16) []byte {
-	return binary.BigEndian.AppendUint16(dst, uint16(v))
-}
-
-func appendInt32(dst []byte, v int32) []byte {
-	return binary.BigEndian.AppendUint32(dst, uint32(v))
-}
-
-func appendUint32(dst []byte, v uint32) []byte {
-	return binary.BigEndian.AppendUint32(dst, v)
-}
-
-func readInt16(b []byte) (int16, []byte, error) {
-	if len(b) < 2 {
-		return 0, nil, fmt.Errorf("%w: truncated int16", ErrMalformedMessage)
-	}
-	return int16(binary.BigEndian.Uint16(b[:2])), b[2:], nil
-}
-
-func readInt32(b []byte) (int32, []byte, error) {
-	if len(b) < 4 {
-		return 0, nil, fmt.Errorf("%w: truncated int32", ErrMalformedMessage)
-	}
-	return int32(binary.BigEndian.Uint32(b[:4])), b[4:], nil
-}
-
-func readUint32(b []byte) (uint32, []byte, error) {
-	if len(b) < 4 {
-		return 0, nil, fmt.Errorf("%w: truncated uint32", ErrMalformedMessage)
-	}
-	return binary.BigEndian.Uint32(b[:4]), b[4:], nil
-}
-
-// cloneBytes preserves the distinction between nil (NULL) and non-nil empty []byte{} ("").
-func cloneBytes(b []byte) []byte {
-	if b == nil {
-		return nil
-	}
-	if len(b) == 0 {
-		return []byte{}
-	}
-	cp := make([]byte, len(b))
-	copy(cp, b)
-	return cp
 }

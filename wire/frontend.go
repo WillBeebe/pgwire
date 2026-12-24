@@ -2,8 +2,8 @@ package wire
 
 import (
 	"fmt"
-	"math"
-	"slices"
+
+	"github.com/WillBeebe/pgwire/wire/internal/fariwire"
 )
 
 // StartupMessage is the untagged frontend packet sent to open a new connection.
@@ -23,34 +23,12 @@ func (m *StartupMessage) AppendEncode(dst []byte) ([]byte, error) {
 	if m == nil {
 		return nil, fmt.Errorf("%w: nil StartupMessage", ErrMalformedMessage)
 	}
-	ver := m.ProtocolVersion
-	if ver == 0 {
-		ver = ProtocolVersion3
+	params := make([]fariwire.KVParam, 0, len(m.Parameters))
+	for k, v := range m.Parameters {
+		params = append(params, fariwire.KVParam{Key: k, Val: v})
 	}
-	return appendStartupFrame(dst, ver, func(b []byte) ([]byte, error) {
-		if len(m.Parameters) > 0 {
-			keys := make([]string, 0, len(m.Parameters))
-			for k := range m.Parameters {
-				if k == "" {
-					return nil, fmt.Errorf("%w: startup parameter key cannot be empty", ErrMalformedMessage)
-				}
-				keys = append(keys, k)
-			}
-			slices.Sort(keys)
-			var err error
-			for _, k := range keys {
-				b, err = appendCString(b, k)
-				if err != nil {
-					return nil, err
-				}
-				b, err = appendCString(b, m.Parameters[k])
-				if err != nil {
-					return nil, err
-				}
-			}
-		}
-		return append(b, 0), nil
-	})
+	out, err := fariwire.TryEncodeStartupMessage(m.ProtocolVersion, params)
+	return appendBytesOutcome(dst, out, err)
 }
 
 // SSLRequest is the untagged frontend packet requesting TLS negotiation.
@@ -65,7 +43,11 @@ func (m *SSLRequest) AppendEncode(dst []byte) ([]byte, error) {
 	if m == nil {
 		return nil, fmt.Errorf("%w: nil SSLRequest", ErrMalformedMessage)
 	}
-	return appendStartupFrame(dst, SSLRequestCode, nil)
+	raw, err := fariwire.TryEncodeSslRequest()
+	if err != nil {
+		return nil, wrapFariTrap(err)
+	}
+	return append(dst, raw...), nil
 }
 
 // CancelRequest is the untagged frontend packet requesting cancellation of a
@@ -84,11 +66,11 @@ func (m *CancelRequest) AppendEncode(dst []byte) ([]byte, error) {
 	if m == nil {
 		return nil, fmt.Errorf("%w: nil CancelRequest", ErrMalformedMessage)
 	}
-	return appendStartupFrame(dst, CancelRequestCode, func(b []byte) ([]byte, error) {
-		b = appendInt32(b, m.PID)
-		b = appendInt32(b, m.SecretKey)
-		return b, nil
-	})
+	raw, err := fariwire.TryEncodeCancelRequest(m.PID, m.SecretKey)
+	if err != nil {
+		return nil, wrapFariTrap(err)
+	}
+	return append(dst, raw...), nil
 }
 
 // PasswordMessage ('p') carries cleartext or MD5 password credentials.
@@ -105,13 +87,13 @@ func (m *PasswordMessage) AppendEncode(dst []byte) ([]byte, error) {
 	if m == nil {
 		return nil, fmt.Errorf("%w: nil PasswordMessage", ErrMalformedMessage)
 	}
-	return appendTaggedFrame(dst, TagPasswordMessage, func(b []byte) ([]byte, error) {
-		return appendCString(b, m.Password)
-	})
+	out, err := fariwire.TryEncodePasswordMessage(m.Password)
+	return appendBytesOutcome(dst, out, err)
 }
 
-// SASLInitialResponse ('p') initiates SASL authentication with a mechanism name
-// and optional initial client response (nil encodes length -1; []byte{} encodes 0).
+// SASLInitialResponse ('p') carries the client's chosen SASL mechanism and
+// optional initial client response. Data == nil encodes length -1 (omitted);
+// non-nil empty Data encodes length 0.
 type SASLInitialResponse struct {
 	Mechanism string
 	Data      []byte
@@ -126,24 +108,18 @@ func (m *SASLInitialResponse) AppendEncode(dst []byte) ([]byte, error) {
 	if m == nil {
 		return nil, fmt.Errorf("%w: nil SASLInitialResponse", ErrMalformedMessage)
 	}
-	if len(m.Data) > math.MaxInt32 {
-		return nil, fmt.Errorf("%w: SASL initial response length %d overflows int32", ErrFrameTooLarge, len(m.Data))
-	}
-	return appendTaggedFrame(dst, TagPasswordMessage, func(b []byte) ([]byte, error) {
-		var err error
-		b, err = appendCString(b, m.Mechanism)
-		if err != nil {
+	var opt fariwire.F5Option[[]byte]
+	if m.Data != nil {
+		if err := checkPayloadInt32Len(len(m.Data), "SASLInitialResponse"); err != nil {
 			return nil, err
 		}
-		if m.Data == nil {
-			return appendInt32(b, -1), nil
-		}
-		b = appendInt32(b, int32(len(m.Data)))
-		return append(b, m.Data...), nil
-	})
+		opt = fariwire.F5Option[[]byte]{Some: true, Val: m.Data}
+	}
+	out, err := fariwire.TryEncodeSaslInitialResponse(m.Mechanism, opt)
+	return appendBytesOutcome(dst, out, err)
 }
 
-// SASLResponse ('p') sends a subsequent SASL challenge response payload.
+// SASLResponse ('p') carries subsequent SASL challenge response bytes.
 type SASLResponse struct {
 	Data []byte
 }
@@ -157,12 +133,14 @@ func (m *SASLResponse) AppendEncode(dst []byte) ([]byte, error) {
 	if m == nil {
 		return nil, fmt.Errorf("%w: nil SASLResponse", ErrMalformedMessage)
 	}
-	return appendTaggedFrame(dst, TagPasswordMessage, func(b []byte) ([]byte, error) {
-		return append(b, m.Data...), nil
-	})
+	if err := checkPayloadInt32Len(len(m.Data), "SASLResponse"); err != nil {
+		return nil, err
+	}
+	out, err := fariwire.TryEncodeSaslResponse(nonNilBytes(m.Data))
+	return appendBytesOutcome(dst, out, err)
 }
 
-// Query ('Q') executes a simple SQL query string.
+// Query ('Q') executes a simple query string.
 type Query struct {
 	Query string
 }
@@ -176,12 +154,11 @@ func (m *Query) AppendEncode(dst []byte) ([]byte, error) {
 	if m == nil {
 		return nil, fmt.Errorf("%w: nil Query", ErrMalformedMessage)
 	}
-	return appendTaggedFrame(dst, TagQuery, func(b []byte) ([]byte, error) {
-		return appendCString(b, m.Query)
-	})
+	out, err := fariwire.TryEncodeQuery(m.Query)
+	return appendBytesOutcome(dst, out, err)
 }
 
-// Parse ('P') prepares a named or unnamed SQL statement.
+// Parse ('P') creates a prepared statement with optional parameter type OIDs.
 type Parse struct {
 	Name          string
 	Query         string
@@ -197,30 +174,20 @@ func (m *Parse) AppendEncode(dst []byte) ([]byte, error) {
 	if m == nil {
 		return nil, fmt.Errorf("%w: nil Parse", ErrMalformedMessage)
 	}
-	if len(m.ParameterOIDs) > math.MaxInt16 {
-		return nil, fmt.Errorf("%w: Parse parameter OID count %d exceeds int16", ErrMalformedMessage, len(m.ParameterOIDs))
+	if err := checkInt16Count(len(m.ParameterOIDs), "Parse parameter"); err != nil {
+		return nil, err
 	}
-	return appendTaggedFrame(dst, TagParse, func(b []byte) ([]byte, error) {
-		var err error
-		b, err = appendCString(b, m.Name)
-		if err != nil {
-			return nil, err
-		}
-		b, err = appendCString(b, m.Query)
-		if err != nil {
-			return nil, err
-		}
-		b = appendInt16(b, int16(len(m.ParameterOIDs)))
-		for _, oid := range m.ParameterOIDs {
-			b = appendUint32(b, oid)
-		}
-		return b, nil
-	})
+	oids := m.ParameterOIDs
+	if oids == nil {
+		oids = []uint32{}
+	}
+	out, err := fariwire.TryEncodeParse(m.Name, m.Query, oids)
+	return appendBytesOutcome(dst, out, err)
 }
 
-// Bind ('B') binds parameter values and format codes to a prepared statement,
-// creating a portal. In Parameters, nil denotes SQL NULL (wire length -1) while
-// non-nil empty []byte{} denotes a zero-length non-NULL value (wire length 0).
+// Bind ('B') binds parameter values and format codes to a destination portal.
+// Each element of Parameters is nil for SQL NULL, or non-nil (including []byte{})
+// for a concrete value.
 type Bind struct {
 	DestinationPortal    string
 	PreparedStatement    string
@@ -238,56 +205,34 @@ func (m *Bind) AppendEncode(dst []byte) ([]byte, error) {
 	if m == nil {
 		return nil, fmt.Errorf("%w: nil Bind", ErrMalformedMessage)
 	}
-	if len(m.ParameterFormatCodes) > math.MaxInt16 {
-		return nil, fmt.Errorf("%w: Bind parameter format code count %d exceeds int16", ErrMalformedMessage, len(m.ParameterFormatCodes))
+	if err := checkInt16Count(len(m.ParameterFormatCodes), "Bind parameter format"); err != nil {
+		return nil, err
 	}
-	if len(m.Parameters) > math.MaxInt16 {
-		return nil, fmt.Errorf("%w: Bind parameter count %d exceeds int16", ErrMalformedMessage, len(m.Parameters))
+	if err := checkInt16Count(len(m.Parameters), "Bind parameter"); err != nil {
+		return nil, err
 	}
-	if len(m.ResultFormatCodes) > math.MaxInt16 {
-		return nil, fmt.Errorf("%w: Bind result format code count %d exceeds int16", ErrMalformedMessage, len(m.ResultFormatCodes))
+	if err := checkInt16Count(len(m.ResultFormatCodes), "Bind result format"); err != nil {
+		return nil, err
 	}
-	return appendTaggedFrame(dst, TagBind, func(b []byte) ([]byte, error) {
-		var err error
-		b, err = appendCString(b, m.DestinationPortal)
-		if err != nil {
-			return nil, err
-		}
-		b, err = appendCString(b, m.PreparedStatement)
-		if err != nil {
-			return nil, err
-		}
-		b = appendInt16(b, int16(len(m.ParameterFormatCodes)))
-		for _, code := range m.ParameterFormatCodes {
-			if err := validateFormatCode(code); err != nil {
-				return nil, err
-			}
-			b = appendInt16(b, code)
-		}
-		b = appendInt16(b, int16(len(m.Parameters)))
-		for _, p := range m.Parameters {
-			if p == nil {
-				b = appendInt32(b, -1)
-				continue
-			}
-			if len(p) > math.MaxInt32 {
-				return nil, fmt.Errorf("%w: Bind parameter length %d overflows int32", ErrFrameTooLarge, len(p))
-			}
-			b = appendInt32(b, int32(len(p)))
-			b = append(b, p...)
-		}
-		b = appendInt16(b, int16(len(m.ResultFormatCodes)))
-		for _, code := range m.ResultFormatCodes {
-			if err := validateFormatCode(code); err != nil {
-				return nil, err
-			}
-			b = appendInt16(b, code)
-		}
-		return b, nil
-	})
+	pf := m.ParameterFormatCodes
+	if pf == nil {
+		pf = []int16{}
+	}
+	rf := m.ResultFormatCodes
+	if rf == nil {
+		rf = []int16{}
+	}
+	out, err := fariwire.TryEncodeBind(
+		m.DestinationPortal,
+		m.PreparedStatement,
+		pf,
+		toFariOptBytesSlice(m.Parameters),
+		rf,
+	)
+	return appendBytesOutcome(dst, out, err)
 }
 
-// Execute ('E') executes a bound portal up to MaxRows (0 means no limit).
+// Execute ('E') executes a bound portal up to MaxRows (0 = unlimited).
 type Execute struct {
 	Portal  string
 	MaxRows int32
@@ -302,14 +247,8 @@ func (m *Execute) AppendEncode(dst []byte) ([]byte, error) {
 	if m == nil {
 		return nil, fmt.Errorf("%w: nil Execute", ErrMalformedMessage)
 	}
-	return appendTaggedFrame(dst, TagExecute, func(b []byte) ([]byte, error) {
-		var err error
-		b, err = appendCString(b, m.Portal)
-		if err != nil {
-			return nil, err
-		}
-		return appendInt32(b, m.MaxRows), nil
-	})
+	out, err := fariwire.TryEncodeExecute(m.Portal, m.MaxRows)
+	return appendBytesOutcome(dst, out, err)
 }
 
 // Describe ('D') requests metadata for a prepared statement ('S') or portal ('P').
@@ -327,13 +266,8 @@ func (m *Describe) AppendEncode(dst []byte) ([]byte, error) {
 	if m == nil {
 		return nil, fmt.Errorf("%w: nil Describe", ErrMalformedMessage)
 	}
-	if err := validateObjectType(m.ObjectType); err != nil {
-		return nil, err
-	}
-	return appendTaggedFrame(dst, TagDescribe, func(b []byte) ([]byte, error) {
-		b = append(b, m.ObjectType)
-		return appendCString(b, m.Name)
-	})
+	out, err := fariwire.TryEncodeObjectTarget(TagDescribe, m.ObjectType, m.Name)
+	return appendBytesOutcome(dst, out, err)
 }
 
 // Close ('C') closes a prepared statement ('S') or portal ('P').
@@ -351,16 +285,11 @@ func (m *Close) AppendEncode(dst []byte) ([]byte, error) {
 	if m == nil {
 		return nil, fmt.Errorf("%w: nil Close", ErrMalformedMessage)
 	}
-	if err := validateObjectType(m.ObjectType); err != nil {
-		return nil, err
-	}
-	return appendTaggedFrame(dst, TagClose, func(b []byte) ([]byte, error) {
-		b = append(b, m.ObjectType)
-		return appendCString(b, m.Name)
-	})
+	out, err := fariwire.TryEncodeObjectTarget(TagClose, m.ObjectType, m.Name)
+	return appendBytesOutcome(dst, out, err)
 }
 
-// Flush ('H') instructs the backend to flush any pending output.
+// Flush ('H') instructs the backend to flush buffered output without ending a cycle.
 type Flush struct{}
 
 func (*Flush) isFrontendMessage() {}
@@ -372,10 +301,14 @@ func (m *Flush) AppendEncode(dst []byte) ([]byte, error) {
 	if m == nil {
 		return nil, fmt.Errorf("%w: nil Flush", ErrMalformedMessage)
 	}
-	return appendEmptyFrame(dst, TagFlush), nil
+	raw, err := fariwire.TryEncodeEmptyFrame(TagFlush)
+	if err != nil {
+		return nil, wrapFariTrap(err)
+	}
+	return append(dst, raw...), nil
 }
 
-// Sync ('S') marks the synchronization boundary of an extended-query batch.
+// Sync ('S') closes the current extended query cycle and requests ReadyForQuery.
 type Sync struct{}
 
 func (*Sync) isFrontendMessage() {}
@@ -387,10 +320,14 @@ func (m *Sync) AppendEncode(dst []byte) ([]byte, error) {
 	if m == nil {
 		return nil, fmt.Errorf("%w: nil Sync", ErrMalformedMessage)
 	}
-	return appendEmptyFrame(dst, TagSync), nil
+	raw, err := fariwire.TryEncodeEmptyFrame(TagSync)
+	if err != nil {
+		return nil, wrapFariTrap(err)
+	}
+	return append(dst, raw...), nil
 }
 
-// Terminate ('X') cleanly closes the PostgreSQL connection.
+// Terminate ('X') cleanly closes the client session.
 type Terminate struct{}
 
 func (*Terminate) isFrontendMessage() {}
@@ -402,10 +339,14 @@ func (m *Terminate) AppendEncode(dst []byte) ([]byte, error) {
 	if m == nil {
 		return nil, fmt.Errorf("%w: nil Terminate", ErrMalformedMessage)
 	}
-	return appendEmptyFrame(dst, TagTerminate), nil
+	raw, err := fariwire.TryEncodeEmptyFrame(TagTerminate)
+	if err != nil {
+		return nil, wrapFariTrap(err)
+	}
+	return append(dst, raw...), nil
 }
 
-// CopyData ('d') carries COPY stream data in either frontend or backend direction.
+// CopyData ('d') carries COPY stream data in either direction (frontend or backend).
 type CopyData struct {
 	Data []byte
 }
@@ -420,12 +361,14 @@ func (m *CopyData) AppendEncode(dst []byte) ([]byte, error) {
 	if m == nil {
 		return nil, fmt.Errorf("%w: nil CopyData", ErrMalformedMessage)
 	}
-	return appendTaggedFrame(dst, TagCopyData, func(b []byte) ([]byte, error) {
-		return append(b, m.Data...), nil
-	})
+	if err := checkPayloadInt32Len(len(m.Data), "CopyData"); err != nil {
+		return nil, err
+	}
+	out, err := fariwire.TryEncodeCopyData(nonNilBytes(m.Data))
+	return appendBytesOutcome(dst, out, err)
 }
 
-// CopyDone ('c') signals completion of a COPY stream in either direction.
+// CopyDone ('c') marks normal completion of a COPY stream in either direction.
 type CopyDone struct{}
 
 func (*CopyDone) isFrontendMessage() {}
@@ -438,10 +381,14 @@ func (m *CopyDone) AppendEncode(dst []byte) ([]byte, error) {
 	if m == nil {
 		return nil, fmt.Errorf("%w: nil CopyDone", ErrMalformedMessage)
 	}
-	return appendEmptyFrame(dst, TagCopyDone), nil
+	raw, err := fariwire.TryEncodeEmptyFrame(TagCopyDone)
+	if err != nil {
+		return nil, wrapFariTrap(err)
+	}
+	return append(dst, raw...), nil
 }
 
-// CopyFail ('f') aborts a frontend COPY IN operation with an error message.
+// CopyFail ('f') signals client-side abortion of a COPY IN operation.
 type CopyFail struct {
 	Message string
 }
@@ -455,60 +402,108 @@ func (m *CopyFail) AppendEncode(dst []byte) ([]byte, error) {
 	if m == nil {
 		return nil, fmt.Errorf("%w: nil CopyFail", ErrMalformedMessage)
 	}
-	return appendTaggedFrame(dst, TagCopyFail, func(b []byte) ([]byte, error) {
-		return appendCString(b, m.Message)
-	})
+	out, err := fariwire.TryEncodeCopyFail(m.Message)
+	return appendBytesOutcome(dst, out, err)
 }
 
-// DecodeStartup decodes an untagged startup-phase payload (the bytes after the
-// 4-byte inclusive frame length) into *StartupMessage, *SSLRequest, or *CancelRequest.
+// DecodeStartup decodes the payload of an untagged startup-phase packet
+// (*StartupMessage, *SSLRequest, or *CancelRequest).
 func DecodeStartup(payload []byte) (FrontendMessage, error) {
-	code, rem, err := readInt32(payload)
+	out, err := fariwire.TryDecodeStartup(nonNilBytes(payload))
 	if err != nil {
-		return nil, err
+		return nil, wrapFariTrap(err)
 	}
-	switch code {
-	case SSLRequestCode:
-		if len(rem) != 0 {
-			return nil, fmt.Errorf("%w: SSLRequest has %d trailing bytes", ErrMalformedMessage, len(rem))
-		}
+	if !out.Ok {
+		return nil, mapFariError(out.ErrCode, out.ErrMsg)
+	}
+	switch out.Msg.Tag {
+	case "SSLReq":
 		return &SSLRequest{}, nil
-	case CancelRequestCode:
-		if len(rem) != 8 {
-			return nil, fmt.Errorf("%w: CancelRequest payload length %d != 12", ErrMalformedMessage, len(payload))
+	case "CancelReq":
+		return &CancelRequest{
+			PID:       out.Msg.CancelReq.Pid,
+			SecretKey: out.Msg.CancelReq.SecretKey,
+		}, nil
+	case "StartupMsg":
+		params := make(map[string]string, len(out.Msg.StartupMsg.Params))
+		for _, kv := range out.Msg.StartupMsg.Params {
+			params[kv.Key] = kv.Val
 		}
-		pid, rem, _ := readInt32(rem)
-		secret, _, _ := readInt32(rem)
-		return &CancelRequest{PID: pid, SecretKey: secret}, nil
-	case ProtocolVersion3:
-		params := make(map[string]string)
-		for {
-			if len(rem) == 0 {
-				return nil, fmt.Errorf("%w: StartupMessage missing terminator", ErrMalformedMessage)
-			}
-			if rem[0] == 0 {
-				rem = rem[1:]
-				if len(rem) != 0 {
-					return nil, fmt.Errorf("%w: StartupMessage has %d trailing bytes", ErrMalformedMessage, len(rem))
-				}
-				return &StartupMessage{
-					ProtocolVersion: code,
-					Parameters:      params,
-				}, nil
-			}
-			var key, val string
-			key, rem, err = readCString(rem)
-			if err != nil {
-				return nil, err
-			}
-			val, rem, err = readCString(rem)
-			if err != nil {
-				return nil, err
-			}
-			params[key] = val
-		}
+		return &StartupMessage{
+			ProtocolVersion: out.Msg.StartupMsg.ProtocolVersion,
+			Parameters:      params,
+		}, nil
 	default:
-		return nil, fmt.Errorf("%w: code %d (0x%08x)", ErrUnsupportedProtocol, code, uint32(code))
+		return nil, fmt.Errorf("%w: unexpected decoded startup variant %q", ErrMalformedMessage, out.Msg.Tag)
+	}
+}
+
+func convertFrontendDecoded(out fariwire.FrontendDecodeOut, err error) (FrontendMessage, error) {
+	if err != nil {
+		return nil, wrapFariTrap(err)
+	}
+	if !out.Ok {
+		return nil, mapFariError(out.ErrCode, out.ErrMsg)
+	}
+	switch out.Msg.Tag {
+	case "FePassword":
+		return &PasswordMessage{Password: out.Msg.FePassword.Password}, nil
+	case "FeSASLInitial":
+		var data []byte
+		if out.Msg.FeSASLInitial.Data.Some {
+			data = nonNilBytes(out.Msg.FeSASLInitial.Data.Val)
+		}
+		return &SASLInitialResponse{
+			Mechanism: out.Msg.FeSASLInitial.Mechanism,
+			Data:      data,
+		}, nil
+	case "FeSASL":
+		return &SASLResponse{Data: nonNilBytes(out.Msg.FeSASL.Data)}, nil
+	case "FeQuery":
+		return &Query{Query: out.Msg.FeQuery.Query}, nil
+	case "FeParse":
+		return &Parse{
+			Name:          out.Msg.FeParse.Name,
+			Query:         out.Msg.FeParse.Query,
+			ParameterOIDs: nilIfEmpty(out.Msg.FeParse.ParamOids),
+		}, nil
+	case "FeBind":
+		return &Bind{
+			DestinationPortal:    out.Msg.FeBind.DestinationPortal,
+			PreparedStatement:    out.Msg.FeBind.PreparedStatement,
+			ParameterFormatCodes: nilIfEmpty(out.Msg.FeBind.ParamFormatCodes),
+			Parameters:           fromFariOptBytesSlice(out.Msg.FeBind.Parameters),
+			ResultFormatCodes:    nilIfEmpty(out.Msg.FeBind.ResultFormatCodes),
+		}, nil
+	case "FeExecute":
+		return &Execute{
+			Portal:  out.Msg.FeExecute.Portal,
+			MaxRows: out.Msg.FeExecute.MaxRows,
+		}, nil
+	case "FeDescribe":
+		return &Describe{
+			ObjectType: out.Msg.FeDescribe.ObjectType,
+			Name:       out.Msg.FeDescribe.Name,
+		}, nil
+	case "FeClose":
+		return &Close{
+			ObjectType: out.Msg.FeClose.ObjectType,
+			Name:       out.Msg.FeClose.Name,
+		}, nil
+	case "FeFlush":
+		return &Flush{}, nil
+	case "FeSync":
+		return &Sync{}, nil
+	case "FeTerminate":
+		return &Terminate{}, nil
+	case "FeCopyData":
+		return &CopyData{Data: nonNilBytes(out.Msg.FeCopyData.Data)}, nil
+	case "FeCopyDone":
+		return &CopyDone{}, nil
+	case "FeCopyFail":
+		return &CopyFail{Message: out.Msg.FeCopyFail.Message}, nil
+	default:
+		return nil, fmt.Errorf("%w: unexpected decoded frontend variant %q", ErrMalformedMessage, out.Msg.Tag)
 	}
 }
 
@@ -520,293 +515,33 @@ func DecodeFrontend(tag byte, payload []byte) (FrontendMessage, error) {
 // DecodeFrontendAuth decodes a tagged frontend frame using mode to disambiguate
 // tag 'p' (PasswordMessage vs SASLInitialResponse vs SASLResponse).
 func DecodeFrontendAuth(tag byte, payload []byte, mode AuthMode) (FrontendMessage, error) {
-	switch tag {
-	case TagPasswordMessage:
-		switch mode {
-		case AuthModePassword:
-			return DecodePasswordMessage(payload)
-		case AuthModeSASLInitial:
-			return DecodeSASLInitialResponse(payload)
-		case AuthModeSASL:
-			return DecodeSASLResponse(payload)
-		default:
-			return nil, fmt.Errorf("%w: invalid auth mode %d", ErrMalformedMessage, mode)
-		}
-	case TagQuery:
-		q, rem, err := readCString(payload)
-		if err != nil {
-			return nil, err
-		}
-		if len(rem) != 0 {
-			return nil, fmt.Errorf("%w: Query has %d trailing bytes", ErrMalformedMessage, len(rem))
-		}
-		return &Query{Query: q}, nil
-	case TagParse:
-		return decodeParse(payload)
-	case TagBind:
-		return decodeBind(payload)
-	case TagExecute:
-		portal, rem, err := readCString(payload)
-		if err != nil {
-			return nil, err
-		}
-		maxRows, rem, err := readInt32(rem)
-		if err != nil {
-			return nil, err
-		}
-		if len(rem) != 0 {
-			return nil, fmt.Errorf("%w: Execute has %d trailing bytes", ErrMalformedMessage, len(rem))
-		}
-		return &Execute{Portal: portal, MaxRows: maxRows}, nil
-	case TagDescribe:
-		objType, name, err := decodeObjectTarget("Describe", payload)
-		if err != nil {
-			return nil, err
-		}
-		return &Describe{ObjectType: objType, Name: name}, nil
-	case TagClose:
-		objType, name, err := decodeObjectTarget("Close", payload)
-		if err != nil {
-			return nil, err
-		}
-		return &Close{ObjectType: objType, Name: name}, nil
-	case TagFlush:
-		if len(payload) != 0 {
-			return nil, fmt.Errorf("%w: Flush has %d trailing bytes", ErrMalformedMessage, len(payload))
-		}
-		return &Flush{}, nil
-	case TagSync:
-		if len(payload) != 0 {
-			return nil, fmt.Errorf("%w: Sync has %d trailing bytes", ErrMalformedMessage, len(payload))
-		}
-		return &Sync{}, nil
-	case TagTerminate:
-		if len(payload) != 0 {
-			return nil, fmt.Errorf("%w: Terminate has %d trailing bytes", ErrMalformedMessage, len(payload))
-		}
-		return &Terminate{}, nil
-	case TagCopyData:
-		data := cloneBytes(payload)
-		if data == nil {
-			data = []byte{}
-		}
-		return &CopyData{Data: data}, nil
-	case TagCopyDone:
-		if len(payload) != 0 {
-			return nil, fmt.Errorf("%w: CopyDone has %d trailing bytes", ErrMalformedMessage, len(payload))
-		}
-		return &CopyDone{}, nil
-	case TagCopyFail:
-		msg, rem, err := readCString(payload)
-		if err != nil {
-			return nil, err
-		}
-		if len(rem) != 0 {
-			return nil, fmt.Errorf("%w: CopyFail has %d trailing bytes", ErrMalformedMessage, len(rem))
-		}
-		return &CopyFail{Message: msg}, nil
-	default:
-		return nil, fmt.Errorf("%w: frontend tag %q (0x%02x)", ErrUnknownMessageType, tag, tag)
-	}
+	out, err := fariwire.TryDecodeFrontendAuth(tag, nonNilBytes(payload), int32(mode))
+	return convertFrontendDecoded(out, err)
 }
 
-// DecodePasswordMessage decodes the payload of a 'p' frame as PasswordMessage.
+// DecodePasswordMessage decodes a 'p' payload as a PasswordMessage.
 func DecodePasswordMessage(payload []byte) (*PasswordMessage, error) {
-	pw, rem, err := readCString(payload)
+	msg, err := convertFrontendDecoded(fariwire.TryDecodePasswordMessage(nonNilBytes(payload)))
 	if err != nil {
 		return nil, err
 	}
-	if len(rem) != 0 {
-		return nil, fmt.Errorf("%w: PasswordMessage has %d trailing bytes", ErrMalformedMessage, len(rem))
-	}
-	return &PasswordMessage{Password: pw}, nil
+	return msg.(*PasswordMessage), nil
 }
 
-// DecodeSASLInitialResponse decodes the payload of a 'p' frame as SASLInitialResponse.
+// DecodeSASLInitialResponse decodes a 'p' payload as a SASLInitialResponse.
 func DecodeSASLInitialResponse(payload []byte) (*SASLInitialResponse, error) {
-	mech, rem, err := readCString(payload)
+	msg, err := convertFrontendDecoded(fariwire.TryDecodeSaslInitialResponse(nonNilBytes(payload)))
 	if err != nil {
 		return nil, err
 	}
-	dataLen, rem, err := readInt32(rem)
-	if err != nil {
-		return nil, err
-	}
-	if dataLen < -1 {
-		return nil, fmt.Errorf("%w: SASLInitialResponse negative length %d", ErrMalformedMessage, dataLen)
-	}
-	if dataLen == -1 {
-		if len(rem) != 0 {
-			return nil, fmt.Errorf("%w: SASLInitialResponse has %d trailing bytes", ErrMalformedMessage, len(rem))
-		}
-		return &SASLInitialResponse{Mechanism: mech, Data: nil}, nil
-	}
-	if len(rem) != int(dataLen) {
-		return nil, fmt.Errorf("%w: SASLInitialResponse data length %d != remaining %d", ErrMalformedMessage, dataLen, len(rem))
-	}
-	data := make([]byte, int(dataLen))
-	copy(data, rem)
-	return &SASLInitialResponse{Mechanism: mech, Data: data}, nil
+	return msg.(*SASLInitialResponse), nil
 }
 
-// DecodeSASLResponse decodes the payload of a 'p' frame as SASLResponse.
+// DecodeSASLResponse decodes a 'p' payload as a SASLResponse.
 func DecodeSASLResponse(payload []byte) (*SASLResponse, error) {
-	data := make([]byte, len(payload))
-	copy(data, payload)
-	return &SASLResponse{Data: data}, nil
-}
-
-func decodeParse(payload []byte) (*Parse, error) {
-	name, rem, err := readCString(payload)
+	msg, err := convertFrontendDecoded(fariwire.TryDecodeSaslResponse(nonNilBytes(payload)))
 	if err != nil {
 		return nil, err
 	}
-	query, rem, err := readCString(rem)
-	if err != nil {
-		return nil, err
-	}
-	count, rem, err := readInt16(rem)
-	if err != nil {
-		return nil, err
-	}
-	if count < 0 {
-		return nil, fmt.Errorf("%w: Parse negative parameter count %d", ErrMalformedMessage, count)
-	}
-	if len(rem) != int(count)*4 {
-		return nil, fmt.Errorf("%w: Parse expected %d parameter OID bytes, got %d", ErrMalformedMessage, int(count)*4, len(rem))
-	}
-	var oids []uint32
-	if count > 0 {
-		oids = make([]uint32, int(count))
-		for i := range oids {
-			oids[i], rem, _ = readUint32(rem)
-		}
-	}
-	return &Parse{
-		Name:          name,
-		Query:         query,
-		ParameterOIDs: oids,
-	}, nil
-}
-
-func decodeBind(payload []byte) (*Bind, error) {
-	portal, rem, err := readCString(payload)
-	if err != nil {
-		return nil, err
-	}
-	stmt, rem, err := readCString(rem)
-	if err != nil {
-		return nil, err
-	}
-	paramFormats, rem, err := readFormatCodes(rem, "Bind parameter")
-	if err != nil {
-		return nil, err
-	}
-	paramCount, rem, err := readInt16(rem)
-	if err != nil {
-		return nil, err
-	}
-	if paramCount < 0 {
-		return nil, fmt.Errorf("%w: Bind negative parameter count %d", ErrMalformedMessage, paramCount)
-	}
-	if int(paramCount)*4 > len(rem) {
-		return nil, fmt.Errorf("%w: Bind parameter count %d exceeds remaining payload %d", ErrMalformedMessage, paramCount, len(rem))
-	}
-	var params [][]byte
-	if paramCount > 0 {
-		params = make([][]byte, int(paramCount))
-		for i := range params {
-			var n int32
-			n, rem, err = readInt32(rem)
-			if err != nil {
-				return nil, err
-			}
-			if n < -1 {
-				return nil, fmt.Errorf("%w: Bind parameter %d invalid length %d", ErrMalformedMessage, i, n)
-			}
-			if n == -1 {
-				params[i] = nil
-				continue
-			}
-			if int(n) > len(rem) {
-				return nil, fmt.Errorf("%w: Bind parameter %d length %d exceeds remaining %d", ErrMalformedMessage, i, n, len(rem))
-			}
-			val := make([]byte, int(n))
-			copy(val, rem[:int(n)])
-			params[i] = val
-			rem = rem[int(n):]
-		}
-	}
-	resultFormats, rem, err := readFormatCodes(rem, "Bind result")
-	if err != nil {
-		return nil, err
-	}
-	if len(rem) != 0 {
-		return nil, fmt.Errorf("%w: Bind has %d trailing bytes", ErrMalformedMessage, len(rem))
-	}
-	return &Bind{
-		DestinationPortal:    portal,
-		PreparedStatement:    stmt,
-		ParameterFormatCodes: paramFormats,
-		Parameters:           params,
-		ResultFormatCodes:    resultFormats,
-	}, nil
-}
-
-func readFormatCodes(rem []byte, label string) ([]int16, []byte, error) {
-	count, rem, err := readInt16(rem)
-	if err != nil {
-		return nil, nil, err
-	}
-	if count < 0 {
-		return nil, nil, fmt.Errorf("%w: %s negative format count %d", ErrMalformedMessage, label, count)
-	}
-	if int(count)*2 > len(rem) {
-		return nil, nil, fmt.Errorf("%w: %s format count %d exceeds remaining payload %d", ErrMalformedMessage, label, count, len(rem))
-	}
-	if count == 0 {
-		return nil, rem, nil
-	}
-	codes := make([]int16, int(count))
-	for i := range codes {
-		var code int16
-		code, rem, _ = readInt16(rem)
-		if err := validateFormatCode(code); err != nil {
-			return nil, nil, err
-		}
-		codes[i] = code
-	}
-	return codes, rem, nil
-}
-
-func decodeObjectTarget(msgName string, payload []byte) (byte, string, error) {
-	if len(payload) < 2 {
-		return 0, "", fmt.Errorf("%w: %s payload truncated", ErrMalformedMessage, msgName)
-	}
-	objType := payload[0]
-	if err := validateObjectType(objType); err != nil {
-		return 0, "", err
-	}
-	name, rem, err := readCString(payload[1:])
-	if err != nil {
-		return 0, "", err
-	}
-	if len(rem) != 0 {
-		return 0, "", fmt.Errorf("%w: %s has %d trailing bytes", ErrMalformedMessage, msgName, len(rem))
-	}
-	return objType, name, nil
-}
-
-func validateFormatCode(code int16) error {
-	if code != FormatText && code != FormatBinary {
-		return fmt.Errorf("%w: invalid format code %d", ErrMalformedMessage, code)
-	}
-	return nil
-}
-
-func validateObjectType(objType byte) error {
-	if objType != ObjectStatement && objType != ObjectPortal {
-		return fmt.Errorf("%w: invalid object type %q", ErrMalformedMessage, objType)
-	}
-	return nil
+	return msg.(*SASLResponse), nil
 }

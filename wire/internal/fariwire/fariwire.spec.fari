@@ -1,0 +1,41 @@
+generator gen_i32_vals
+    kind int_range
+    output Int64
+    min_int -2147483648
+    max_int 2147483647
+end
+
+generator gen_frame_limits
+    kind int_range
+    output Int64
+    min_int -16
+    max_int 2147483700
+end
+
+property i32_wire_roundtrip_prop
+    forall v: Int64 from gen_i32_vals
+    invariant prop_i32_wire_roundtrip(v)
+    max_cases 64
+    shrink_max_steps 8
+end
+
+property frame_limit_bounds_prop
+    forall sz: Int64 from gen_frame_limits
+    invariant prop_frame_limit_bounds(sz)
+    max_cases 64
+    shrink_max_steps 8
+end
+
+scenario frame_cap_boundaries
+    entry test_frame_caps
+    seed 42
+    event at 0ms call
+    assert caps_ok test_frame_caps() == true "frame_caps_and_cap_plus_one"
+end
+
+scenario wire_protocol_roundtrips
+    entry test_wire_roundtrips
+    seed 42
+    event at 0ms call
+    assert rt_ok test_wire_roundtrips() == true "wire_roundtrips_and_utf8"
+end

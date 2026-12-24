@@ -1,0 +1,2713 @@
+fari 5
+
+export application fariwire
+
+profile
+    name "pgwire_fariwire_v1"
+    max_loop_steps 4194304
+    max_alloc_bytes 536870912
+    max_call_depth 32
+end
+
+# Sentinel error codes mapped by Go adapter:
+# 0 = nil
+# 1 = ErrFrameTooLarge
+# 2 = ErrInvalidFrameLength
+# 3 = ErrMalformedMessage
+# 4 = ErrUnknownMessageType
+# 5 = ErrUnsupportedProtocol
+# 6 = ErrUnsupportedAuth
+# 7 = io.ErrUnexpectedEOF
+
+export record Outcome
+    ok: Bool
+    err_code: Int64
+    err_msg: Utf8<0, 512>
+end
+
+export record IntOutcome
+    ok: Bool
+    val: Int64
+    err_code: Int64
+    err_msg: Utf8<0, 512>
+end
+
+export record StrOutcome
+    ok: Bool
+    val: Utf8<0, 536870912>
+    err_code: Int64
+    err_msg: Utf8<0, 512>
+end
+
+export record BytesOutcome
+    ok: Bool
+    data: Bytes<0, 536870912>
+    err_code: Int64
+    err_msg: Utf8<0, 512>
+end
+
+export record FrameHeaderInfo
+    ok: Bool
+    tag: UInt8
+    payload_start: Int64
+    payload_len: Int64
+    total_len: Int64
+    err_code: Int64
+    err_msg: Utf8<0, 512>
+end
+
+export record FrameSliceOut
+    ok: Bool
+    tag: UInt8
+    payload: Bytes<0, 536870912>
+    rest: Bytes<0, 536870912>
+    err_code: Int64
+    err_msg: Utf8<0, 512>
+end
+
+export record SSLRespOut
+    ok: Bool
+    supported: Bool
+    err_code: Int64
+    err_msg: Utf8<0, 512>
+end
+
+export record DiagExtra
+    code: UInt8
+    val: Utf8<0, 536870912>
+end
+
+export record DiagMsg
+    severity: Utf8<0, 536870912>
+    severity_unlocalized: Utf8<0, 536870912>
+    code: Utf8<0, 536870912>
+    message: Utf8<0, 536870912>
+    detail: Utf8<0, 536870912>
+    hint: Utf8<0, 536870912>
+    position: Int32
+    internal_position: Int32
+    internal_query: Utf8<0, 536870912>
+    where_ctx: Utf8<0, 536870912>
+    schema_name: Utf8<0, 536870912>
+    table_name: Utf8<0, 536870912>
+    column_name: Utf8<0, 536870912>
+    data_type_name: Utf8<0, 536870912>
+    constraint_name: Utf8<0, 536870912>
+    file_name: Utf8<0, 536870912>
+    line: Int32
+    routine: Utf8<0, 536870912>
+    extra: Seq<DiagExtra, 0, 256>
+end
+
+export record DiagDecodeOut
+    ok: Bool
+    diag: DiagMsg
+    err_code: Int64
+    err_msg: Utf8<0, 512>
+end
+
+export record KVParam
+    key: Utf8<0, 536870912>
+    val: Utf8<0, 536870912>
+end
+
+export record RowFieldIn
+    name: Utf8<0, 536870912>
+    table_oid: UInt32
+    column_attr: Int16
+    type_oid: UInt32
+    type_size: Int16
+    type_modifier: Int32
+    format: Int16
+end
+
+export choice StartupDecoded
+    StartupMsg(protocol_version: Int32, params: Seq<KVParam, 0, 65536>)
+    SSLReq
+    CancelReq(pid: Int32, secret_key: Int32)
+end
+
+export record StartupDecodeOut
+    ok: Bool
+    msg: StartupDecoded
+    err_code: Int64
+    err_msg: Utf8<0, 512>
+end
+
+export choice FrontendDecoded
+    FePassword(password: Utf8<0, 536870912>)
+    FeSASLInitial(mechanism: Utf8<0, 536870912>, data: Option<Bytes<0, 536870912>>)
+    FeSASL(data: Bytes<0, 536870912>)
+    FeQuery(query: Utf8<0, 536870912>)
+    FeParse(name: Utf8<0, 536870912>, query: Utf8<0, 536870912>, param_oids: Seq<UInt32, 0, 65536>)
+    FeBind(destination_portal: Utf8<0, 536870912>, prepared_statement: Utf8<0, 536870912>, param_format_codes: Seq<Int16, 0, 65536>, parameters: Seq<Option<Bytes<0, 536870912>>, 0, 65536>, result_format_codes: Seq<Int16, 0, 65536>)
+    FeExecute(portal: Utf8<0, 536870912>, max_rows: Int32)
+    FeDescribe(object_type: UInt8, name: Utf8<0, 536870912>)
+    FeClose(object_type: UInt8, name: Utf8<0, 536870912>)
+    FeFlush
+    FeSync
+    FeTerminate
+    FeCopyData(data: Bytes<0, 536870912>)
+    FeCopyDone
+    FeCopyFail(message: Utf8<0, 536870912>)
+end
+
+export record FrontendDecodeOut
+    ok: Bool
+    msg: FrontendDecoded
+    err_code: Int64
+    err_msg: Utf8<0, 512>
+end
+
+export choice BackendDecoded
+    BeAuthOk
+    BeAuthKerberosV5
+    BeAuthCleartext
+    BeAuthMD5(salt: Bytes<4, 4>)
+    BeAuthSCM
+    BeAuthGSS
+    BeAuthGSSContinue(data: Bytes<0, 536870912>)
+    BeAuthSSPI
+    BeAuthSASL(mechanisms: Seq<Utf8<0, 536870912>, 0, 16384>)
+    BeAuthSASLContinue(data: Bytes<0, 536870912>)
+    BeAuthSASLFinal(data: Bytes<0, 536870912>)
+    BeBackendKeyData(pid: Int32, secret_key: Int32)
+    BeBindComplete
+    BeCloseComplete
+    BeCommandComplete(command_tag: Utf8<0, 536870912>)
+    BeCopyInResponse(overall_format: Int8, column_formats: Seq<Int16, 0, 65536>)
+    BeCopyOutResponse(overall_format: Int8, column_formats: Seq<Int16, 0, 65536>)
+    BeCopyBothResponse(overall_format: Int8, column_formats: Seq<Int16, 0, 65536>)
+    BeCopyData(data: Bytes<0, 536870912>)
+    BeCopyDone
+    BeDataRow(values: Seq<Option<Bytes<0, 536870912>>, 0, 65536>)
+    BeEmptyQueryResponse
+    BeErrorResponse(diag: DiagMsg)
+    BeNoData
+    BeNoticeResponse(diag: DiagMsg)
+    BeNotificationResponse(pid: Int32, channel: Utf8<0, 536870912>, payload: Utf8<0, 536870912>)
+    BeParameterDescription(param_oids: Seq<UInt32, 0, 65536>)
+    BeParameterStatus(name: Utf8<0, 536870912>, value: Utf8<0, 536870912>)
+    BeParseComplete
+    BePortalSuspended
+    BeReadyForQuery(tx_status: UInt8)
+    BeRowDescription(fields: Seq<RowFieldIn, 0, 65536>)
+end
+
+export record BackendDecodeOut
+    ok: Bool
+    msg: BackendDecoded
+    err_code: Int64
+    err_msg: Utf8<0, 512>
+end
+
+record BytesAcc
+    cur: Seq<Bytes<0, 536870912>, 0, 64>
+    mid: Seq<Bytes<0, 536870912>, 0, 64>
+    top: Seq<Bytes<0, 536870912>, 0, 64>
+    overflow: Bool
+end
+
+record I16Acc
+    cur: Seq<Int16, 0, 64>
+    mid: Seq<Int16, 0, 4096>
+    top: Seq<Int16, 0, 65536>
+end
+
+record U32Acc
+    cur: Seq<UInt32, 0, 64>
+    mid: Seq<UInt32, 0, 4096>
+    top: Seq<UInt32, 0, 65536>
+end
+
+record OptBytesAcc
+    cur: Seq<Option<Bytes<0, 536870912>>, 0, 64>
+    mid: Seq<Option<Bytes<0, 536870912>>, 0, 4096>
+    top: Seq<Option<Bytes<0, 536870912>>, 0, 65536>
+end
+
+record RowFieldAcc
+    cur: Seq<RowFieldIn, 0, 64>
+    mid: Seq<RowFieldIn, 0, 4096>
+    top: Seq<RowFieldIn, 0, 65536>
+end
+
+# ---------------------------------------------------------------------------
+# Constants and Classification Helpers
+# ---------------------------------------------------------------------------
+
+export pure fn protocol_version_3() -> Int32 196608i32 end
+export pure fn ssl_request_code() -> Int32 80877103i32 end
+export pure fn cancel_request_code() -> Int32 80877102i32 end
+export pure fn gssenc_request_code() -> Int32 80877104i32 end
+export pure fn default_max_frame_size() -> Int64 67108864i64 end
+export pure fn min_frame_size() -> Int64 4i64 end
+export pure fn min_startup_frame_size() -> Int64 8i64 end
+export pure fn max_wire_int32() -> Int64 2147483647i64 end
+export pure fn max_wire_int16() -> Int64 32767i64 end
+
+export pure fn is_valid_format_code(code: Int16) -> Bool
+    code == 0i16 || code == 1i16
+end
+
+export pure fn is_valid_object_type(obj: UInt8) -> Bool
+    obj == 83u8 || obj == 80u8
+end
+
+export pure fn is_valid_tx_status(st: UInt8) -> Bool
+    st == 73u8 || st == 84u8 || st == 69u8
+end
+
+export pure fn encode_ssl_response(supported: Bool) -> UInt8
+    if supported then 83u8 else 78u8 end
+end
+
+export pure fn decode_ssl_response(b: UInt8) -> SSLRespOut
+    if b == 83u8 then
+        SSLRespOut { ok: true, supported: true, err_code: 0i64, err_msg: "" }
+    else
+        if b == 78u8 then
+            SSLRespOut { ok: true, supported: false, err_code: 0i64, err_msg: "" }
+        else
+            SSLRespOut { ok: false, supported: false, err_code: 3i64, err_msg: "unexpected SSL response byte" }
+        end
+    end
+end
+
+export pure fn classify_startup_code(code: Int32) -> Utf8<0, 32>
+    if code == 80877103i32 then
+        "SSLRequest"
+    else
+        if code == 80877102i32 then
+            "CancelRequest"
+        else
+            if code == 196608i32 then
+                "StartupMessage"
+            else
+                if code == 80877104i32 then "GSSENCRequest" else "Unknown" end
+            end
+        end
+    end
+end
+
+export pure fn classify_frontend_tag(tag: UInt8) -> Utf8<0, 32>
+    match tag
+        112u8 -> "PasswordOrSASL"
+        81u8 -> "Query"
+        80u8 -> "Parse"
+        66u8 -> "Bind"
+        69u8 -> "Execute"
+        68u8 -> "Describe"
+        67u8 -> "Close"
+        72u8 -> "Flush"
+        83u8 -> "Sync"
+        88u8 -> "Terminate"
+        100u8 -> "CopyData"
+        99u8 -> "CopyDone"
+        102u8 -> "CopyFail"
+        _ -> "Unknown"
+    end
+end
+
+export pure fn classify_backend_tag(tag: UInt8) -> Utf8<0, 32>
+    match tag
+        82u8 -> "Authentication"
+        75u8 -> "BackendKeyData"
+        50u8 -> "BindComplete"
+        51u8 -> "CloseComplete"
+        67u8 -> "CommandComplete"
+        71u8 -> "CopyInResponse"
+        72u8 -> "CopyOutResponse"
+        87u8 -> "CopyBothResponse"
+        100u8 -> "CopyData"
+        99u8 -> "CopyDone"
+        68u8 -> "DataRow"
+        73u8 -> "EmptyQueryResponse"
+        69u8 -> "ErrorResponse"
+        110u8 -> "NoData"
+        78u8 -> "NoticeResponse"
+        65u8 -> "NotificationResponse"
+        116u8 -> "ParameterDescription"
+        83u8 -> "ParameterStatus"
+        49u8 -> "ParseComplete"
+        115u8 -> "PortalSuspended"
+        90u8 -> "ReadyForQuery"
+        84u8 -> "RowDescription"
+        _ -> "Unknown"
+    end
+end
+
+export pure fn classify_auth_type(auth_type: Int32) -> Utf8<0, 32>
+    match auth_type
+        0i32 -> "AuthenticationOk"
+        2i32 -> "AuthenticationKerberosV5"
+        3i32 -> "AuthenticationCleartextPassword"
+        5i32 -> "AuthenticationMD5Password"
+        6i32 -> "AuthenticationSCMCredential"
+        7i32 -> "AuthenticationGSS"
+        8i32 -> "AuthenticationGSSContinue"
+        9i32 -> "AuthenticationSSPI"
+        10i32 -> "AuthenticationSASL"
+        11i32 -> "AuthenticationSASLContinue"
+        12i32 -> "AuthenticationSASLFinal"
+        _ -> "Unknown"
+    end
+end
+
+# ---------------------------------------------------------------------------
+# String / Error / Formatting Helpers
+# ---------------------------------------------------------------------------
+
+pure fn trunc_err(msg: Utf8<0, 512>) -> Utf8<0, 512>
+    msg
+end
+
+pure fn ok_out() -> Outcome
+    Outcome { ok: true, err_code: 0i64, err_msg: "" }
+end
+
+pure fn fail_out(code: Int64, msg: Utf8<0, 512>) -> Outcome
+    Outcome { ok: false, err_code: code, err_msg: msg }
+end
+
+pure fn fail_bytes(code: Int64, msg: Utf8<0, 512>) -> BytesOutcome
+    BytesOutcome { ok: false, data: b"", err_code: code, err_msg: msg }
+end
+
+pure fn ok_bytes(data: Bytes<0, 536870912>) -> BytesOutcome
+    BytesOutcome { ok: true, data: data, err_code: 0i64, err_msg: "" }
+end
+
+pure fn join_str2_256(a: Utf8<0, 128>, b: Utf8<0, 128>) -> Utf8<0, 256>
+    a.concat(b)
+end
+
+pure fn join_str2_512(a: Utf8<0, 256>, b: Utf8<0, 256>) -> Utf8<0, 512>
+    a.concat(b)
+end
+
+pure fn join_str3_512(a: Utf8<0, 128>, b: Utf8<0, 128>, c: Utf8<0, 256>) -> Utf8<0, 512>
+    (a.concat(b)).concat(c)
+end
+
+pure fn dec_digit_1(d: Int64) -> Utf8<1, 1>
+    let digs: Seq<Utf8<1, 1>, 0, 10> = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]
+    if d < 0i64 || d > 9i64 then "0" else digs.get(d as UInt64).unwrap_or("0") end
+end
+
+pure fn fmt_i64(n_in: Int64) -> Utf8<0, 32>
+    if n_in == 0i64 then
+        return "0"
+    end
+    if n_in == (-9223372036854775807i64 - 1i64) then
+        return "-9223372036854775808"
+    end
+    let neg: Bool = n_in < 0i64
+    let mag: Int64 = if neg then -n_in else n_in end
+    let digs: Seq<Utf8<1, 1>, 0, 24> = repeat max_iters 24 with v: Int64 = mag, acc: Seq<Utf8<1, 1>, 0, 24> = []
+        if v <= 0i64 then break acc end
+        let d: Utf8<1, 1> = dec_digit_1(v % 10i64)
+        let r: Result<Seq<Utf8<1, 1>, 0, 24>, Unit> = acc.append(d)
+        let na: Seq<Utf8<1, 1>, 0, 24> = match r Ok(o) -> o Err(_) -> acc end
+        continue(v / 10i64, na)
+    end
+    let rev: Seq<Utf8<1, 1>, 0, 24> = digs.reverse()
+    let body_r: Result<Utf8<0, 24>, Unit> = str_join(rev, "")
+    let body: Utf8<0, 24> = match body_r Ok(s) -> s Err(_) -> "0" end
+    if neg then
+        return "-".concat(body)
+    end
+    body
+end
+
+pure fn parse_nonneg_i32(s: Utf8<0, 536870912>) -> (Bool, Int32)
+    let n: UInt64 = s.byte_len()
+    if n == 0u64 || n > 16u64 then
+        return (false, 0i32)
+    end
+    let b0: UInt8 = s.byte_at(0u64).unwrap_or(0u8)
+    let start: UInt64 = if b0 == 43u8 || b0 == 45u8 then 1u64 else 0u64 end
+    let is_neg: Bool = b0 == 45u8
+    if start >= n then
+        return (false, 0i32)
+    end
+    let res: (Bool, Int64) = repeat max_iters 18 with i: UInt64 = start, acc: Int64 = 0i64
+        if i >= n then break (true, acc) end
+        let b: UInt8 = s.byte_at(i).unwrap_or(0u8)
+        if b < 48u8 || b > 57u8 then break (false, 0i64) end
+        let d: Int64 = (b - 48u8) as Int64
+        let nxt: Int64 = acc * 10i64 + d
+        if nxt > 2147483647i64 then break (false, 0i64) end
+        continue(i + 1u64, nxt)
+    end
+    if !res.0 then
+        return (false, 0i32)
+    end
+    if is_neg && res.1 != 0i64 then
+        return (false, 0i32)
+    end
+    (true, res.1 as Int32)
+end
+
+# ---------------------------------------------------------------------------
+# Binary Primitives and Balanced Bytes Joiner
+# ---------------------------------------------------------------------------
+
+pure fn byte_table() -> Bytes<256, 256>
+    let t0: Bytes<64, 64> = b"\x00\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1a\x1b\x1c\x1d\x1e\x1f\x20\x21\x22\x23\x24\x25\x26\x27\x28\x29\x2a\x2b\x2c\x2d\x2e\x2f\x30\x31\x32\x33\x34\x35\x36\x37\x38\x39\x3a\x3b\x3c\x3d\x3e\x3f"
+    let t1: Bytes<64, 64> = b"\x40\x41\x42\x43\x44\x45\x46\x47\x48\x49\x4a\x4b\x4c\x4d\x4e\x4f\x50\x51\x52\x53\x54\x55\x56\x57\x58\x59\x5a\x5b\x5c\x5d\x5e\x5f\x60\x61\x62\x63\x64\x65\x66\x67\x68\x69\x6a\x6b\x6c\x6d\x6e\x6f\x70\x71\x72\x73\x74\x75\x76\x77\x78\x79\x7a\x7b\x7c\x7d\x7e\x7f"
+    let t2: Bytes<64, 64> = b"\x80\x81\x82\x83\x84\x85\x86\x87\x88\x89\x8a\x8b\x8c\x8d\x8e\x8f\x90\x91\x92\x93\x94\x95\x96\x97\x98\x99\x9a\x9b\x9c\x9d\x9e\x9f\xa0\xa1\xa2\xa3\xa4\xa5\xa6\xa7\xa8\xa9\xaa\xab\xac\xad\xae\xaf\xb0\xb1\xb2\xb3\xb4\xb5\xb6\xb7\xb8\xb9\xba\xbb\xbc\xbd\xbe\xbf"
+    let t3: Bytes<64, 64> = b"\xc0\xc1\xc2\xc3\xc4\xc5\xc6\xc7\xc8\xc9\xca\xcb\xcc\xcd\xce\xcf\xd0\xd1\xd2\xd3\xd4\xd5\xd6\xd7\xd8\xd9\xda\xdb\xdc\xdd\xde\xdf\xe0\xe1\xe2\xe3\xe4\xe5\xe6\xe7\xe8\xe9\xea\xeb\xec\xed\xee\xef\xf0\xf1\xf2\xf3\xf4\xf5\xf6\xf7\xf8\xf9\xfa\xfb\xfc\xfd\xfe\xff"
+    (t0.concat(t1)).concat(t2.concat(t3))
+end
+
+pure fn u8_bytes(v: UInt8) -> Bytes<1, 1>
+    let idx: UInt64 = v as UInt64
+    let r: Result<Bytes<1, 1>, Unit> = byte_table().slice(idx, idx + 1u64)
+    match r Ok(s) -> s Err(_) -> b"\x00" end
+end
+
+pure fn i8_to_u8(v: Int8) -> UInt8
+    if v < 0i8 then ((v as Int16) + 256i16) as UInt8 else v as UInt8 end
+end
+
+pure fn u8_to_i8(u: UInt8) -> Int8
+    if u >= 128u8 then ((u as Int16) - 256i16) as Int8 else u as Int8 end
+end
+
+pure fn i16_to_u16(v: Int16) -> UInt16
+    if v < 0i16 then ((v as Int32) + 65536i32) as UInt16 else v as UInt16 end
+end
+
+pure fn u16_to_i16(u: UInt16) -> Int16
+    if u >= 32768u16 then ((u as Int32) - 65536i32) as Int16 else u as Int16 end
+end
+
+pure fn i32_to_u32(v: Int32) -> UInt32
+    if v < 0i32 then ((v as Int64) + 4294967296i64) as UInt32 else v as UInt32 end
+end
+
+pure fn u32_to_i32(u: UInt32) -> Int32
+    if u >= 2147483648u32 then ((u as Int64) - 4294967296i64) as Int32 else u as Int32 end
+end
+
+pure fn be_u16(u: UInt16) -> Bytes<2, 2>
+    let b0: Bytes<1, 1> = u8_bytes(((u >> 8u16) & 255u16) as UInt8)
+    let b1: Bytes<1, 1> = u8_bytes((u & 255u16) as UInt8)
+    b0.concat(b1)
+end
+
+pure fn be_i16(v: Int16) -> Bytes<2, 2>
+    be_u16(i16_to_u16(v))
+end
+
+pure fn be_u32(u: UInt32) -> Bytes<4, 4>
+    let b0: Bytes<1, 1> = u8_bytes(((u >> 24u32) & 255u32) as UInt8)
+    let b1: Bytes<1, 1> = u8_bytes(((u >> 16u32) & 255u32) as UInt8)
+    let b2: Bytes<1, 1> = u8_bytes(((u >> 8u32) & 255u32) as UInt8)
+    let b3: Bytes<1, 1> = u8_bytes((u & 255u32) as UInt8)
+    (b0.concat(b1)).concat(b2.concat(b3))
+end
+
+pure fn be_i32(v: Int32) -> Bytes<4, 4>
+    be_u32(i32_to_u32(v))
+end
+
+pure fn read_u16_at(b: Bytes<0, 536870912>, off: UInt64) -> (Bool, UInt16, UInt64)
+    let n: UInt64 = b.len()
+    if n < 2u64 || off > n - 2u64 then
+        return (false, 0u16, off)
+    end
+    let b0: UInt16 = b.at(off).unwrap_or(0u8) as UInt16
+    let b1: UInt16 = b.at(off + 1u64).unwrap_or(0u8) as UInt16
+    (true, (b0 << 8u16) | b1, off + 2u64)
+end
+
+pure fn read_i16_at(b: Bytes<0, 536870912>, off: UInt64) -> (Bool, Int16, UInt64)
+    let r: (Bool, UInt16, UInt64) = read_u16_at(b, off)
+    if !r.0 then (false, 0i16, off) else (true, u16_to_i16(r.1), r.2) end
+end
+
+pure fn read_u32_at(b: Bytes<0, 536870912>, off: UInt64) -> (Bool, UInt32, UInt64)
+    let n: UInt64 = b.len()
+    if n < 4u64 || off > n - 4u64 then
+        return (false, 0u32, off)
+    end
+    let b0: UInt32 = b.at(off).unwrap_or(0u8) as UInt32
+    let b1: UInt32 = b.at(off + 1u64).unwrap_or(0u8) as UInt32
+    let b2: UInt32 = b.at(off + 2u64).unwrap_or(0u8) as UInt32
+    let b3: UInt32 = b.at(off + 3u64).unwrap_or(0u8) as UInt32
+    (true, (b0 << 24u32) | (b1 << 16u32) | (b2 << 8u32) | b3, off + 4u64)
+end
+
+pure fn read_i32_at(b: Bytes<0, 536870912>, off: UInt64) -> (Bool, Int32, UInt64)
+    let r: (Bool, UInt32, UInt64) = read_u32_at(b, off)
+    if !r.0 then (false, 0i32, off) else (true, u32_to_i32(r.1), r.2) end
+end
+
+pure fn join_two(a: Bytes<0, 536870912>, b: Bytes<0, 536870912>) -> (Bool, Bytes<0, 536870912>)
+    if a.len() == 0u64 then
+        return (true, b)
+    end
+    if b.len() == 0u64 then
+        return (true, a)
+    end
+    let r: Result<Bytes<0, 536870912>, Unit> = a.concat(b)
+    match r
+        Ok(v) -> (true, v)
+        Err(_) -> (false, b"")
+    end
+end
+
+pure fn slice_bytes(b: Bytes<0, 536870912>, lo: UInt64, hi: UInt64) -> (Bool, Bytes<0, 536870912>)
+    let r: Result<Bytes<0, 536870912>, Unit> = b.slice(lo, hi)
+    match r
+        Ok(v) -> (true, v)
+        Err(_) -> (false, b"")
+    end
+end
+
+pure fn seq_app_b64(xs: Seq<Bytes<0, 536870912>, 0, 64>, v: Bytes<0, 536870912>) -> (Bool, Seq<Bytes<0, 536870912>, 0, 64>)
+    let r: Result<Seq<Bytes<0, 536870912>, 0, 64>, Unit> = xs.append(v)
+    match r
+        Ok(o) -> (true, o)
+        Err(_) -> (false, xs)
+    end
+end
+
+pure fn join_seq_64(xs: Seq<Bytes<0, 536870912>, 0, 64>) -> (Bool, Bytes<0, 536870912>)
+    if xs.len() == 0u64 then
+        return (true, b"")
+    end
+    if xs.len() == 1u64 then
+        return (true, xs.get(0u64).unwrap_or(b""))
+    end
+    let fin: (Bool, Seq<Bytes<0, 536870912>, 0, 64>) = repeat max_iters 8 with cur: Seq<Bytes<0, 536870912>, 0, 64> = xs
+        let n: UInt64 = cur.len()
+        if n <= 1u64 then
+            break (true, cur)
+        end
+        let paired: (Bool, Seq<Bytes<0, 536870912>, 0, 64>) = repeat max_iters 34 with i: UInt64 = 0u64, nxt: Seq<Bytes<0, 536870912>, 0, 64> = []
+            if i >= n then
+                break (true, nxt)
+            end
+            if i + 1u64 < n then
+                let c0: Bytes<0, 536870912> = cur.get(i).unwrap_or(b"")
+                let c1: Bytes<0, 536870912> = cur.get(i + 1u64).unwrap_or(b"")
+                let j: (Bool, Bytes<0, 536870912>) = join_two(c0, c1)
+                if !j.0 then break (false, nxt) end
+                let ap: (Bool, Seq<Bytes<0, 536870912>, 0, 64>) = seq_app_b64(nxt, j.1)
+                if !ap.0 then break (false, nxt) end
+                continue(i + 2u64, ap.1)
+            else
+                let c0: Bytes<0, 536870912> = cur.get(i).unwrap_or(b"")
+                let ap: (Bool, Seq<Bytes<0, 536870912>, 0, 64>) = seq_app_b64(nxt, c0)
+                if !ap.0 then break (false, nxt) end
+                continue(i + 1u64, ap.1)
+            end
+        end
+        if !paired.0 then
+            break (false, cur)
+        end
+        continue(paired.1)
+    end
+    if !fin.0 then
+        return (false, b"")
+    end
+    (true, fin.1.get(0u64).unwrap_or(b""))
+end
+
+pure fn acc_new() -> BytesAcc
+    BytesAcc { cur: [], mid: [], top: [], overflow: false }
+end
+
+pure fn acc_push(acc: BytesAcc, chunk: Bytes<0, 536870912>) -> BytesAcc
+    if acc.overflow then
+        return acc
+    end
+    if chunk.len() == 0u64 then
+        return acc
+    end
+    if acc.cur.len() < 64u64 then
+        let ap: (Bool, Seq<Bytes<0, 536870912>, 0, 64>) = seq_app_b64(acc.cur, chunk)
+        if !ap.0 then
+            return BytesAcc { cur: acc.cur, mid: acc.mid, top: acc.top, overflow: true }
+        end
+        return BytesAcc { cur: ap.1, mid: acc.mid, top: acc.top, overflow: false }
+    end
+    let blk: (Bool, Bytes<0, 536870912>) = join_seq_64(acc.cur)
+    if !blk.0 then
+        return BytesAcc { cur: acc.cur, mid: acc.mid, top: acc.top, overflow: true }
+    end
+    if acc.mid.len() < 64u64 then
+        let nm: (Bool, Seq<Bytes<0, 536870912>, 0, 64>) = seq_app_b64(acc.mid, blk.1)
+        if !nm.0 then
+            return BytesAcc { cur: acc.cur, mid: acc.mid, top: acc.top, overflow: true }
+        end
+        return BytesAcc { cur: [chunk], mid: nm.1, top: acc.top, overflow: false }
+    end
+    let mblk: (Bool, Bytes<0, 536870912>) = join_seq_64(acc.mid)
+    if !mblk.0 then
+        return BytesAcc { cur: acc.cur, mid: acc.mid, top: acc.top, overflow: true }
+    end
+    let nt: (Bool, Seq<Bytes<0, 536870912>, 0, 64>) = seq_app_b64(acc.top, mblk.1)
+    if !nt.0 then
+        return BytesAcc { cur: acc.cur, mid: acc.mid, top: acc.top, overflow: true }
+    end
+    BytesAcc { cur: [chunk], mid: [blk.1], top: nt.1, overflow: false }
+end
+
+pure fn acc_finish(acc: BytesAcc) -> (Bool, Bytes<0, 536870912>)
+    if acc.overflow then
+        return (false, b"")
+    end
+    let jc: (Bool, Bytes<0, 536870912>) = join_seq_64(acc.cur)
+    if !jc.0 then
+        return (false, b"")
+    end
+    let jm: (Bool, Bytes<0, 536870912>) = join_seq_64(acc.mid)
+    if !jm.0 then
+        return (false, b"")
+    end
+    let jt: (Bool, Bytes<0, 536870912>) = join_seq_64(acc.top)
+    if !jt.0 then
+        return (false, b"")
+    end
+    let j1: (Bool, Bytes<0, 536870912>) = join_two(jt.1, jm.1)
+    if !j1.0 then
+        return (false, b"")
+    end
+    join_two(j1.1, jc.1)
+end
+
+pure fn i16_acc_new() -> I16Acc
+    I16Acc { cur: [], mid: [], top: [] }
+end
+
+pure fn i16_acc_push(acc: I16Acc, v: Int16) -> (Bool, I16Acc)
+    if acc.cur.len() < 64u64 then
+        let ap: Result<Seq<Int16, 0, 64>, Unit> = acc.cur.append(v)
+        return match ap Ok(nc) -> (true, I16Acc { cur: nc, mid: acc.mid, top: acc.top }) Err(_) -> (false, acc) end
+    end
+    if acc.mid.len() + 64u64 <= 4096u64 then
+        let nm: Result<Seq<Int16, 0, 4096>, Unit> = acc.mid.concat(acc.cur)
+        return match nm Ok(m) -> (true, I16Acc { cur: [v], mid: m, top: acc.top }) Err(_) -> (false, acc) end
+    end
+    let nt: Result<Seq<Int16, 0, 65536>, Unit> = acc.top.concat(acc.mid)
+    let m0: Seq<Int16, 0, 4096> = []
+    let m1: Result<Seq<Int16, 0, 4096>, Unit> = m0.concat(acc.cur)
+    match nt
+        Ok(t) ->
+            match m1 Ok(m) -> (true, I16Acc { cur: [v], mid: m, top: t }) Err(_) -> (false, acc) end
+        end
+        Err(_) -> (false, acc)
+    end
+end
+
+pure fn i16_acc_finish(acc: I16Acc) -> (Bool, Seq<Int16, 0, 65536>)
+    let r1: Result<Seq<Int16, 0, 65536>, Unit> = acc.top.concat(acc.mid)
+    let t1: (Bool, Seq<Int16, 0, 65536>) = match r1 Ok(o) -> (true, o) Err(_) -> (false, []) end
+    if !t1.0 then
+        return (false, [])
+    end
+    let r2: Result<Seq<Int16, 0, 65536>, Unit> = t1.1.concat(acc.cur)
+    match r2 Ok(o) -> (true, o) Err(_) -> (false, []) end
+end
+
+pure fn u32_acc_new() -> U32Acc
+    U32Acc { cur: [], mid: [], top: [] }
+end
+
+pure fn u32_acc_push(acc: U32Acc, v: UInt32) -> (Bool, U32Acc)
+    if acc.cur.len() < 64u64 then
+        let ap: Result<Seq<UInt32, 0, 64>, Unit> = acc.cur.append(v)
+        return match ap Ok(nc) -> (true, U32Acc { cur: nc, mid: acc.mid, top: acc.top }) Err(_) -> (false, acc) end
+    end
+    if acc.mid.len() + 64u64 <= 4096u64 then
+        let nm: Result<Seq<UInt32, 0, 4096>, Unit> = acc.mid.concat(acc.cur)
+        return match nm Ok(m) -> (true, U32Acc { cur: [v], mid: m, top: acc.top }) Err(_) -> (false, acc) end
+    end
+    let nt: Result<Seq<UInt32, 0, 65536>, Unit> = acc.top.concat(acc.mid)
+    let m0: Seq<UInt32, 0, 4096> = []
+    let m1: Result<Seq<UInt32, 0, 4096>, Unit> = m0.concat(acc.cur)
+    match nt
+        Ok(t) ->
+            match m1 Ok(m) -> (true, U32Acc { cur: [v], mid: m, top: t }) Err(_) -> (false, acc) end
+        end
+        Err(_) -> (false, acc)
+    end
+end
+
+pure fn u32_acc_finish(acc: U32Acc) -> (Bool, Seq<UInt32, 0, 65536>)
+    let r1: Result<Seq<UInt32, 0, 65536>, Unit> = acc.top.concat(acc.mid)
+    let t1: (Bool, Seq<UInt32, 0, 65536>) = match r1 Ok(o) -> (true, o) Err(_) -> (false, []) end
+    if !t1.0 then
+        return (false, [])
+    end
+    let r2: Result<Seq<UInt32, 0, 65536>, Unit> = t1.1.concat(acc.cur)
+    match r2 Ok(o) -> (true, o) Err(_) -> (false, []) end
+end
+
+pure fn opt_bytes_acc_new() -> OptBytesAcc
+    OptBytesAcc { cur: [], mid: [], top: [] }
+end
+
+pure fn opt_bytes_acc_push(acc: OptBytesAcc, v: Option<Bytes<0, 536870912>>) -> (Bool, OptBytesAcc)
+    if acc.cur.len() < 64u64 then
+        let ap: Result<Seq<Option<Bytes<0, 536870912>>, 0, 64>, Unit> = acc.cur.append(v)
+        return match ap Ok(nc) -> (true, OptBytesAcc { cur: nc, mid: acc.mid, top: acc.top }) Err(_) -> (false, acc) end
+    end
+    if acc.mid.len() + 64u64 <= 4096u64 then
+        let nm: Result<Seq<Option<Bytes<0, 536870912>>, 0, 4096>, Unit> = acc.mid.concat(acc.cur)
+        return match nm Ok(m) -> (true, OptBytesAcc { cur: [v], mid: m, top: acc.top }) Err(_) -> (false, acc) end
+    end
+    let nt: Result<Seq<Option<Bytes<0, 536870912>>, 0, 65536>, Unit> = acc.top.concat(acc.mid)
+    let m0: Seq<Option<Bytes<0, 536870912>>, 0, 4096> = []
+    let m1: Result<Seq<Option<Bytes<0, 536870912>>, 0, 4096>, Unit> = m0.concat(acc.cur)
+    match nt
+        Ok(t) ->
+            match m1 Ok(m) -> (true, OptBytesAcc { cur: [v], mid: m, top: t }) Err(_) -> (false, acc) end
+        end
+        Err(_) -> (false, acc)
+    end
+end
+
+pure fn opt_bytes_acc_finish(acc: OptBytesAcc) -> (Bool, Seq<Option<Bytes<0, 536870912>>, 0, 65536>)
+    let r1: Result<Seq<Option<Bytes<0, 536870912>>, 0, 65536>, Unit> = acc.top.concat(acc.mid)
+    let t1: (Bool, Seq<Option<Bytes<0, 536870912>>, 0, 65536>) = match r1 Ok(o) -> (true, o) Err(_) -> (false, []) end
+    if !t1.0 then
+        return (false, [])
+    end
+    let r2: Result<Seq<Option<Bytes<0, 536870912>>, 0, 65536>, Unit> = t1.1.concat(acc.cur)
+    match r2 Ok(o) -> (true, o) Err(_) -> (false, []) end
+end
+
+pure fn row_field_acc_new() -> RowFieldAcc
+    RowFieldAcc { cur: [], mid: [], top: [] }
+end
+
+pure fn row_field_acc_push(acc: RowFieldAcc, v: RowFieldIn) -> (Bool, RowFieldAcc)
+    if acc.cur.len() < 64u64 then
+        let ap: Result<Seq<RowFieldIn, 0, 64>, Unit> = acc.cur.append(v)
+        return match ap Ok(nc) -> (true, RowFieldAcc { cur: nc, mid: acc.mid, top: acc.top }) Err(_) -> (false, acc) end
+    end
+    if acc.mid.len() + 64u64 <= 4096u64 then
+        let nm: Result<Seq<RowFieldIn, 0, 4096>, Unit> = acc.mid.concat(acc.cur)
+        return match nm Ok(m) -> (true, RowFieldAcc { cur: [v], mid: m, top: acc.top }) Err(_) -> (false, acc) end
+    end
+    let nt: Result<Seq<RowFieldIn, 0, 65536>, Unit> = acc.top.concat(acc.mid)
+    let m0: Seq<RowFieldIn, 0, 4096> = []
+    let m1: Result<Seq<RowFieldIn, 0, 4096>, Unit> = m0.concat(acc.cur)
+    match nt
+        Ok(t) ->
+            match m1 Ok(m) -> (true, RowFieldAcc { cur: [v], mid: m, top: t }) Err(_) -> (false, acc) end
+        end
+        Err(_) -> (false, acc)
+    end
+end
+
+pure fn row_field_acc_finish(acc: RowFieldAcc) -> (Bool, Seq<RowFieldIn, 0, 65536>)
+    let r1: Result<Seq<RowFieldIn, 0, 65536>, Unit> = acc.top.concat(acc.mid)
+    let t1: (Bool, Seq<RowFieldIn, 0, 65536>) = match r1 Ok(o) -> (true, o) Err(_) -> (false, []) end
+    if !t1.0 then
+        return (false, [])
+    end
+    let r2: Result<Seq<RowFieldIn, 0, 65536>, Unit> = t1.1.concat(acc.cur)
+    match r2 Ok(o) -> (true, o) Err(_) -> (false, []) end
+end
+
+pure fn find_nul_chunk(b: Bytes<0, 536870912>, start: UInt64, limit: UInt64) -> Int64
+    repeat max_iters 4194304 with i: UInt64 = start
+        if i >= limit then break -1i64 end
+        if b.at(i).unwrap_or(1u8) == 0u8 then break (i as Int64) end
+        continue(i + 1u64)
+    end
+end
+
+pure fn find_nul_from(b: Bytes<0, 536870912>, off: UInt64) -> Int64
+    let n: UInt64 = b.len()
+    if off >= n then
+        return -1i64
+    end
+    repeat max_iters 130 with pos: UInt64 = off
+        if pos >= n then break -1i64 end
+        let rem: UInt64 = n - pos
+        let step: UInt64 = if rem > 4194304u64 then 4194304u64 else rem end
+        let found: Int64 = find_nul_chunk(b, pos, pos + step)
+        if found >= 0i64 then break found end
+        continue(pos + step)
+    end
+end
+
+pure fn read_cstring_at(b: Bytes<0, 536870912>, off: UInt64) -> (Bool, Utf8<0, 536870912>, UInt64, Utf8<0, 512>)
+    let idx: Int64 = find_nul_from(b, off)
+    if idx < 0i64 then
+        return (false, "", off, "unterminated string")
+    end
+    let sl: (Bool, Bytes<0, 536870912>) = slice_bytes(b, off, idx as UInt64)
+    if !sl.0 then
+        return (false, "", off, "invalid string slice")
+    end
+    let sr: Result<Utf8<0, 536870912>, Unit> = from_bytes(sl.1)
+    match sr
+        Ok(s) -> (true, s, (idx as UInt64) + 1u64, "")
+        Err(_) -> (false, "", off, "invalid UTF-8 string")
+    end
+end
+
+pure fn encode_cstring(s: Utf8<0, 536870912>) -> (Bool, Bytes<0, 536870912>, Utf8<0, 512>)
+    if s.contains("\x00") then
+        return (false, b"", "string contains embedded null byte")
+    end
+    let bs: Bytes<0, 536870912> = s.to_bytes()
+    let j: (Bool, Bytes<0, 536870912>) = join_two(bs, b"\x00")
+    if !j.0 then
+        return (false, b"", "string exceeds buffer limit")
+    end
+    (true, j.1, "")
+end
+
+pure fn wrap_tagged_frame(tag: UInt8, payload: Bytes<0, 536870912>) -> BytesOutcome
+    let plen: Int64 = payload.len() as Int64
+    let flen: Int64 = plen + 4i64
+    if flen > 2147483647i64 then
+        return fail_bytes(1i64, join_str2_512("frame length overflows int32: ", fmt_i64(flen)))
+    end
+    let hdr: Bytes<5, 5> = u8_bytes(tag).concat(be_i32(flen as Int32))
+    let j: (Bool, Bytes<0, 536870912>) = join_two(hdr, payload)
+    if !j.0 then
+        return fail_bytes(1i64, "tagged frame exceeds buffer limit")
+    end
+    ok_bytes(j.1)
+end
+
+pure fn wrap_startup_frame(code: Int32, body: Bytes<0, 536870912>) -> BytesOutcome
+    let blen: Int64 = body.len() as Int64
+    let flen: Int64 = 8i64 + blen
+    if flen > 2147483647i64 then
+        return fail_bytes(1i64, join_str2_512("startup frame length overflows int32: ", fmt_i64(flen)))
+    end
+    let hdr: Bytes<8, 8> = be_i32(flen as Int32).concat(be_i32(code))
+    let j: (Bool, Bytes<0, 536870912>) = join_two(hdr, body)
+    if !j.0 then
+        return fail_bytes(1i64, "startup frame exceeds buffer limit")
+    end
+    ok_bytes(j.1)
+end
+
+# ---------------------------------------------------------------------------
+# Framing Validation and Header Helpers (frame.go)
+# ---------------------------------------------------------------------------
+
+export pure fn resolve_max_frame_size(max_size: Int64, min_allowed: Int64) -> IntOutcome
+    if max_size == 0i64 then
+        let def: Int64 = if 67108864i64 < min_allowed then min_allowed else 67108864i64 end
+        return IntOutcome { ok: true, val: def, err_code: 0i64, err_msg: "" }
+    end
+    if max_size < min_allowed then
+        return IntOutcome {
+            ok: false,
+            val: 0i64,
+            err_code: 2i64,
+            err_msg: join_str3_512("max frame size ", fmt_i64(max_size), join_str2_256(" < minimum ", fmt_i64(min_allowed)))
+        }
+    end
+    if max_size > 2147483647i64 then
+        return IntOutcome { ok: true, val: 2147483647i64, err_code: 0i64, err_msg: "" }
+    end
+    IntOutcome { ok: true, val: max_size, err_code: 0i64, err_msg: "" }
+end
+
+export pure fn check_frame_len_limit(frame_len: Int64, limit: Int64) -> Outcome
+    if frame_len > 2147483647i64 || frame_len > limit then
+        return fail_out(1i64, join_str3_512("frame length ", fmt_i64(frame_len), join_str2_256(" exceeds limit ", fmt_i64(limit))))
+    end
+    ok_out()
+end
+
+export pure fn validate_tagged_frame_header(hdr: Bytes<0, 5>, limit: Int64) -> FrameHeaderInfo
+    if hdr.len() != 5u64 then
+        return FrameHeaderInfo { ok: false, tag: 0u8, payload_start: 0i64, payload_len: 0i64, total_len: 0i64, err_code: 7i64, err_msg: "short tagged header" }
+    end
+    let tag: UInt8 = hdr.at(0u64).unwrap_or(0u8)
+    let len_r: (Bool, Int32, UInt64) = read_i32_at(hdr, 1u64)
+    let length: Int64 = len_r.1 as Int64
+    if length < 4i64 then
+        return FrameHeaderInfo {
+            ok: false, tag: 0u8, payload_start: 0i64, payload_len: 0i64, total_len: 0i64,
+            err_code: 2i64, err_msg: join_str2_512("tagged frame length < 4: ", fmt_i64(length))
+        }
+    end
+    if length > limit then
+        return FrameHeaderInfo {
+            ok: false, tag: 0u8, payload_start: 0i64, payload_len: 0i64, total_len: 0i64,
+            err_code: 1i64, err_msg: join_str3_512("frame length ", fmt_i64(length), join_str2_256(" exceeds limit ", fmt_i64(limit)))
+        }
+    end
+    FrameHeaderInfo {
+        ok: true,
+        tag: tag,
+        payload_start: 5i64,
+        payload_len: length - 4i64,
+        total_len: 1i64 + length,
+        err_code: 0i64,
+        err_msg: ""
+    }
+end
+
+export pure fn validate_startup_frame_header(hdr: Bytes<0, 4>, limit: Int64) -> FrameHeaderInfo
+    if hdr.len() != 4u64 then
+        return FrameHeaderInfo { ok: false, tag: 0u8, payload_start: 0i64, payload_len: 0i64, total_len: 0i64, err_code: 7i64, err_msg: "short startup header" }
+    end
+    let len_r: (Bool, Int32, UInt64) = read_i32_at(hdr, 0u64)
+    let length: Int64 = len_r.1 as Int64
+    if length < 8i64 then
+        return FrameHeaderInfo {
+            ok: false, tag: 0u8, payload_start: 0i64, payload_len: 0i64, total_len: 0i64,
+            err_code: 2i64, err_msg: join_str2_512("startup frame length < 8: ", fmt_i64(length))
+        }
+    end
+    if length > limit then
+        return FrameHeaderInfo {
+            ok: false, tag: 0u8, payload_start: 0i64, payload_len: 0i64, total_len: 0i64,
+            err_code: 1i64, err_msg: join_str3_512("startup frame length ", fmt_i64(length), join_str2_256(" exceeds limit ", fmt_i64(limit)))
+        }
+    end
+    FrameHeaderInfo {
+        ok: true,
+        tag: 0u8,
+        payload_start: 4i64,
+        payload_len: length - 4i64,
+        total_len: length,
+        err_code: 0i64,
+        err_msg: ""
+    }
+end
+
+export pure fn inspect_tagged_frame(hdr: Bytes<0, 5>, data_len: Int64, max_size: Int64) -> FrameHeaderInfo
+    let lim_out: IntOutcome = resolve_max_frame_size(max_size, 4i64)
+    if !lim_out.ok then
+        return FrameHeaderInfo { ok: false, tag: 0u8, payload_start: 0i64, payload_len: 0i64, total_len: 0i64, err_code: lim_out.err_code, err_msg: lim_out.err_msg }
+    end
+    if data_len < 5i64 || hdr.len() < 5u64 then
+        return FrameHeaderInfo { ok: false, tag: 0u8, payload_start: 0i64, payload_len: 0i64, total_len: 0i64, err_code: 7i64, err_msg: "unexpected EOF" }
+    end
+    let info: FrameHeaderInfo = validate_tagged_frame_header(hdr, lim_out.val)
+    if !info.ok then
+        return info
+    end
+    if data_len < info.total_len then
+        return FrameHeaderInfo { ok: false, tag: 0u8, payload_start: 0i64, payload_len: 0i64, total_len: 0i64, err_code: 7i64, err_msg: "unexpected EOF" }
+    end
+    info
+end
+
+export pure fn inspect_startup_frame(hdr: Bytes<0, 4>, data_len: Int64, max_size: Int64) -> FrameHeaderInfo
+    let lim_out: IntOutcome = resolve_max_frame_size(max_size, 8i64)
+    if !lim_out.ok then
+        return FrameHeaderInfo { ok: false, tag: 0u8, payload_start: 0i64, payload_len: 0i64, total_len: 0i64, err_code: lim_out.err_code, err_msg: lim_out.err_msg }
+    end
+    if data_len < 4i64 || hdr.len() < 4u64 then
+        return FrameHeaderInfo { ok: false, tag: 0u8, payload_start: 0i64, payload_len: 0i64, total_len: 0i64, err_code: 7i64, err_msg: "unexpected EOF" }
+    end
+    let info: FrameHeaderInfo = validate_startup_frame_header(hdr, lim_out.val)
+    if !info.ok then
+        return info
+    end
+    if data_len < info.total_len then
+        return FrameHeaderInfo { ok: false, tag: 0u8, payload_start: 0i64, payload_len: 0i64, total_len: 0i64, err_code: 7i64, err_msg: "unexpected EOF" }
+    end
+    info
+end
+
+export pure fn decode_tagged_frame(data: Bytes<0, 536870912>, max_size: Int64) -> FrameSliceOut
+    let hdr_res: (Bool, Bytes<0, 5>) = if data.len() >= 5u64 then
+        let r: Result<Bytes<0, 5>, Unit> = data.slice(0u64, 5u64)
+        match r Ok(v) -> (true, v) Err(_) -> (false, b"") end
+    else
+        (true, b"")
+    end
+    if !hdr_res.0 then
+        return FrameSliceOut { ok: false, tag: 0u8, payload: b"", rest: b"", err_code: 3i64, err_msg: "frame header slice failed" }
+    end
+    let info: FrameHeaderInfo = inspect_tagged_frame(hdr_res.1, data.len() as Int64, max_size)
+    if !info.ok then
+        return FrameSliceOut { ok: false, tag: 0u8, payload: b"", rest: b"", err_code: info.err_code, err_msg: info.err_msg }
+    end
+    let pl: (Bool, Bytes<0, 536870912>) = slice_bytes(data, 5u64, info.total_len as UInt64)
+    let rs: (Bool, Bytes<0, 536870912>) = slice_bytes(data, info.total_len as UInt64, data.len())
+    if !pl.0 || !rs.0 then
+        return FrameSliceOut { ok: false, tag: 0u8, payload: b"", rest: b"", err_code: 3i64, err_msg: "slice out of range" }
+    end
+    FrameSliceOut { ok: true, tag: info.tag, payload: pl.1, rest: rs.1, err_code: 0i64, err_msg: "" }
+end
+
+export pure fn decode_startup_frame(data: Bytes<0, 536870912>, max_size: Int64) -> FrameSliceOut
+    let hdr_res: (Bool, Bytes<0, 4>) = if data.len() >= 4u64 then
+        let r: Result<Bytes<0, 4>, Unit> = data.slice(0u64, 4u64)
+        match r Ok(v) -> (true, v) Err(_) -> (false, b"") end
+    else
+        (true, b"")
+    end
+    if !hdr_res.0 then
+        return FrameSliceOut { ok: false, tag: 0u8, payload: b"", rest: b"", err_code: 3i64, err_msg: "startup frame header slice failed" }
+    end
+    let info: FrameHeaderInfo = inspect_startup_frame(hdr_res.1, data.len() as Int64, max_size)
+    if !info.ok then
+        return FrameSliceOut { ok: false, tag: 0u8, payload: b"", rest: b"", err_code: info.err_code, err_msg: info.err_msg }
+    end
+    let pl: (Bool, Bytes<0, 536870912>) = slice_bytes(data, 4u64, info.total_len as UInt64)
+    let rs: (Bool, Bytes<0, 536870912>) = slice_bytes(data, info.total_len as UInt64, data.len())
+    if !pl.0 || !rs.0 then
+        return FrameSliceOut { ok: false, tag: 0u8, payload: b"", rest: b"", err_code: 3i64, err_msg: "slice out of range" }
+    end
+    FrameSliceOut { ok: true, tag: 0u8, payload: pl.1, rest: rs.1, err_code: 0i64, err_msg: "" }
+end
+
+export pure fn build_tagged_frame_header(tag: UInt8, payload_len: Int64, limit: Int64) -> BytesOutcome
+    if payload_len < 0i64 then
+        return fail_bytes(2i64, "negative payload length")
+    end
+    let flen: Int64 = payload_len + 4i64
+    if flen > 2147483647i64 then
+        return fail_bytes(1i64, join_str2_512("payload length overflows int32: ", fmt_i64(payload_len)))
+    end
+    if limit > 0i64 && flen > limit then
+        return fail_bytes(1i64, join_str3_512("frame length ", fmt_i64(flen), join_str2_256(" exceeds limit ", fmt_i64(limit))))
+    end
+    ok_bytes(u8_bytes(tag).concat(be_i32(flen as Int32)))
+end
+
+export pure fn build_startup_frame_header(payload_len: Int64, limit: Int64) -> BytesOutcome
+    if payload_len < 4i64 then
+        return fail_bytes(2i64, join_str2_512("startup payload length < 4: ", fmt_i64(payload_len)))
+    end
+    let flen: Int64 = payload_len + 4i64
+    if flen > 2147483647i64 then
+        return fail_bytes(1i64, join_str2_512("startup payload length overflows int32: ", fmt_i64(payload_len)))
+    end
+    if limit > 0i64 && flen > limit then
+        return fail_bytes(1i64, join_str3_512("startup frame length ", fmt_i64(flen), join_str2_256(" exceeds limit ", fmt_i64(limit))))
+    end
+    ok_bytes(be_i32(flen as Int32))
+end
+
+export pure fn encode_empty_frame(tag: UInt8) -> Bytes<5, 5>
+    u8_bytes(tag).concat(be_i32(4i32))
+end
+
+export pure fn validate_int16_count(count: Int64, label: Utf8<0, 64>) -> Outcome
+    if count < 0i64 || count > 32767i64 then
+        return fail_out(3i64, join_str2_512(label, join_str2_256(" count exceeds int16: ", fmt_i64(count))))
+    end
+    ok_out()
+end
+
+export pure fn validate_payload_int32_len(n: Int64, label: Utf8<0, 64>) -> Outcome
+    if n < 0i64 then
+        return fail_out(2i64, join_str2_512(label, join_str2_256(" negative length: ", fmt_i64(n))))
+    end
+    if n > 2147483647i64 then
+        return fail_out(1i64, join_str2_512(label, join_str2_256(" length overflows int32: ", fmt_i64(n))))
+    end
+    ok_out()
+end
+
+# ---------------------------------------------------------------------------
+# Diagnostic Formatting, Encoding, and Decoding (errors.go)
+# ---------------------------------------------------------------------------
+
+pure fn empty_diag() -> DiagMsg
+    DiagMsg {
+        severity: "",
+        severity_unlocalized: "",
+        code: "",
+        message: "",
+        detail: "",
+        hint: "",
+        position: 0i32,
+        internal_position: 0i32,
+        internal_query: "",
+        where_ctx: "",
+        schema_name: "",
+        table_name: "",
+        column_name: "",
+        data_type_name: "",
+        constraint_name: "",
+        file_name: "",
+        line: 0i32,
+        routine: "",
+        extra: []
+    }
+end
+
+pure fn str_concat_checked(a: Utf8<0, 536870912>, b: Utf8<0, 536870912>) -> (Bool, Utf8<0, 536870912>)
+    if a.byte_len() == 0u64 then
+        return (true, b)
+    end
+    if b.byte_len() == 0u64 then
+        return (true, a)
+    end
+    let r: Result<Utf8<0, 536870912>, Unit> = a.concat(b)
+    match r
+        Ok(s) -> (true, s)
+        Err(_) -> (false, "")
+    end
+end
+
+export pure fn format_diagnostic(d: DiagMsg) -> StrOutcome
+    let sev: Utf8<0, 536870912> = if d.severity.byte_len() > 0u64 then d.severity else d.severity_unlocalized end
+    let has_sev: Bool = sev.byte_len() > 0u64
+    let has_msg: Bool = d.message.byte_len() > 0u64
+    let has_code: Bool = d.code.byte_len() > 0u64
+    if !has_sev && !has_msg && !has_code then
+        return StrOutcome { ok: true, val: "postgres diagnostic", err_code: 0i64, err_msg: "" }
+    end
+    let p1: (Bool, Utf8<0, 536870912>) = if has_sev then
+        if has_msg || has_code then str_concat_checked(sev, ": ") else (true, sev) end
+    else
+        (true, "")
+    end
+    if !p1.0 then
+        return StrOutcome { ok: false, val: "", err_code: 1i64, err_msg: "formatted diagnostic exceeds buffer limit" }
+    end
+    let p2: (Bool, Utf8<0, 536870912>) = if has_msg then str_concat_checked(p1.1, d.message) else p1 end
+    if !p2.0 then
+        return StrOutcome { ok: false, val: "", err_code: 1i64, err_msg: "formatted diagnostic exceeds buffer limit" }
+    end
+    if has_code then
+        let sp: (Bool, Utf8<0, 536870912>) = if has_msg then str_concat_checked(p2.1, " ") else p2 end
+        if !sp.0 then
+            return StrOutcome { ok: false, val: "", err_code: 1i64, err_msg: "formatted diagnostic exceeds buffer limit" }
+        end
+        let c1: (Bool, Utf8<0, 536870912>) = str_concat_checked("(SQLSTATE ", d.code)
+        if !c1.0 then
+            return StrOutcome { ok: false, val: "", err_code: 1i64, err_msg: "formatted diagnostic exceeds buffer limit" }
+        end
+        let c2: (Bool, Utf8<0, 536870912>) = str_concat_checked(c1.1, ")")
+        if !c2.0 then
+            return StrOutcome { ok: false, val: "", err_code: 1i64, err_msg: "formatted diagnostic exceeds buffer limit" }
+        end
+        let fin: (Bool, Utf8<0, 536870912>) = str_concat_checked(sp.1, c2.1)
+        if !fin.0 then
+            return StrOutcome { ok: false, val: "", err_code: 1i64, err_msg: "formatted diagnostic exceeds buffer limit" }
+        end
+        StrOutcome { ok: true, val: fin.1, err_code: 0i64, err_msg: "" }
+    else
+        StrOutcome { ok: true, val: p2.1, err_code: 0i64, err_msg: "" }
+    end
+end
+
+pure fn push_diag_str_field(acc: BytesAcc, code: UInt8, val: Utf8<0, 536870912>) -> (Bool, BytesAcc, Utf8<0, 512>)
+    if val.byte_len() == 0u64 then
+        return (true, acc, "")
+    end
+    let cs: (Bool, Bytes<0, 536870912>, Utf8<0, 512>) = encode_cstring(val)
+    if !cs.0 then
+        return (false, acc, cs.2)
+    end
+    let na: BytesAcc = acc_push(acc_push(acc, u8_bytes(code)), cs.1)
+    if na.overflow then
+        return (false, na, "diagnostic field overflow")
+    end
+    (true, na, "")
+end
+
+pure fn push_diag_int_field(acc: BytesAcc, code: UInt8, val: Int32) -> (Bool, BytesAcc, Utf8<0, 512>)
+    if val < 0i32 then
+        return (false, acc, join_str2_512("negative diagnostic integer field: ", fmt_i64(val as Int64)))
+    end
+    if val == 0i32 then
+        return (true, acc, "")
+    end
+    let s: Utf8<0, 32> = fmt_i64(val as Int64)
+    let j: (Bool, Bytes<0, 536870912>) = join_two(s.to_bytes(), b"\x00")
+    if !j.0 then
+        return (false, acc, "diagnostic integer overflow")
+    end
+    let na: BytesAcc = acc_push(acc_push(acc, u8_bytes(code)), j.1)
+    if na.overflow then
+        return (false, na, "diagnostic field overflow")
+    end
+    (true, na, "")
+end
+
+pure fn cmp_diag_extra(a: DiagExtra, b: DiagExtra) -> Int8
+    if a.code < b.code then -1i8 else if a.code > b.code then 1i8 else 0i8 end end
+end
+
+export pure fn encode_diagnostic_frame(tag: UInt8, d: DiagMsg) -> BytesOutcome
+    let s0: (Bool, BytesAcc, Utf8<0, 512>) = push_diag_str_field(acc_new(), 83u8, d.severity)
+    if !s0.0 then
+        return fail_bytes(3i64, s0.2)
+    end
+    let s1: (Bool, BytesAcc, Utf8<0, 512>) = push_diag_str_field(s0.1, 86u8, d.severity_unlocalized)
+    if !s1.0 then
+        return fail_bytes(3i64, s1.2)
+    end
+    let s2: (Bool, BytesAcc, Utf8<0, 512>) = push_diag_str_field(s1.1, 67u8, d.code)
+    if !s2.0 then
+        return fail_bytes(3i64, s2.2)
+    end
+    let s3: (Bool, BytesAcc, Utf8<0, 512>) = push_diag_str_field(s2.1, 77u8, d.message)
+    if !s3.0 then
+        return fail_bytes(3i64, s3.2)
+    end
+    let s4: (Bool, BytesAcc, Utf8<0, 512>) = push_diag_str_field(s3.1, 68u8, d.detail)
+    if !s4.0 then
+        return fail_bytes(3i64, s4.2)
+    end
+    let s5: (Bool, BytesAcc, Utf8<0, 512>) = push_diag_str_field(s4.1, 72u8, d.hint)
+    if !s5.0 then
+        return fail_bytes(3i64, s5.2)
+    end
+    let s6: (Bool, BytesAcc, Utf8<0, 512>) = push_diag_str_field(s5.1, 113u8, d.internal_query)
+    if !s6.0 then
+        return fail_bytes(3i64, s6.2)
+    end
+    let s7: (Bool, BytesAcc, Utf8<0, 512>) = push_diag_str_field(s6.1, 87u8, d.where_ctx)
+    if !s7.0 then
+        return fail_bytes(3i64, s7.2)
+    end
+    let s8: (Bool, BytesAcc, Utf8<0, 512>) = push_diag_str_field(s7.1, 115u8, d.schema_name)
+    if !s8.0 then
+        return fail_bytes(3i64, s8.2)
+    end
+    let s9: (Bool, BytesAcc, Utf8<0, 512>) = push_diag_str_field(s8.1, 116u8, d.table_name)
+    if !s9.0 then
+        return fail_bytes(3i64, s9.2)
+    end
+    let s10: (Bool, BytesAcc, Utf8<0, 512>) = push_diag_str_field(s9.1, 99u8, d.column_name)
+    if !s10.0 then
+        return fail_bytes(3i64, s10.2)
+    end
+    let s11: (Bool, BytesAcc, Utf8<0, 512>) = push_diag_str_field(s10.1, 100u8, d.data_type_name)
+    if !s11.0 then
+        return fail_bytes(3i64, s11.2)
+    end
+    let s12: (Bool, BytesAcc, Utf8<0, 512>) = push_diag_str_field(s11.1, 110u8, d.constraint_name)
+    if !s12.0 then
+        return fail_bytes(3i64, s12.2)
+    end
+    let s13: (Bool, BytesAcc, Utf8<0, 512>) = push_diag_str_field(s12.1, 70u8, d.file_name)
+    if !s13.0 then
+        return fail_bytes(3i64, s13.2)
+    end
+    let s14: (Bool, BytesAcc, Utf8<0, 512>) = push_diag_str_field(s13.1, 82u8, d.routine)
+    if !s14.0 then
+        return fail_bytes(3i64, s14.2)
+    end
+
+    let i0: (Bool, BytesAcc, Utf8<0, 512>) = push_diag_int_field(s14.1, 80u8, d.position)
+    if !i0.0 then
+        return fail_bytes(3i64, i0.2)
+    end
+    let i1: (Bool, BytesAcc, Utf8<0, 512>) = push_diag_int_field(i0.1, 112u8, d.internal_position)
+    if !i1.0 then
+        return fail_bytes(3i64, i1.2)
+    end
+    let i2: (Bool, BytesAcc, Utf8<0, 512>) = push_diag_int_field(i1.1, 76u8, d.line)
+    if !i2.0 then
+        return fail_bytes(3i64, i2.2)
+    end
+
+    let sorted_ex: Seq<DiagExtra, 0, 256> = d.extra.sort(cmp_diag_extra)
+    let ex_res: (Bool, BytesAcc, Utf8<0, 512>) = repeat max_iters 257 with idx: UInt64 = 0u64, acc: BytesAcc = i2.1
+        if idx >= sorted_ex.len() then break (true, acc, "") end
+        let item: DiagExtra = sorted_ex.get(idx).unwrap_or(DiagExtra { code: 0u8, val: "" })
+        if item.code == 0u8 then break (false, acc, "invalid diagnostic field code 0") end
+        let cs: (Bool, Bytes<0, 536870912>, Utf8<0, 512>) = encode_cstring(item.val)
+        if !cs.0 then break (false, acc, cs.2) end
+        let na: BytesAcc = acc_push(acc_push(acc, u8_bytes(item.code)), cs.1)
+        if na.overflow then break (false, na, "diagnostic extra overflow") end
+        continue(idx + 1u64, na)
+    end
+    if !ex_res.0 then
+        return fail_bytes(3i64, ex_res.2)
+    end
+    let fin: (Bool, Bytes<0, 536870912>) = acc_finish(acc_push(ex_res.1, b"\x00"))
+    if !fin.0 then
+        return fail_bytes(1i64, "diagnostic frame exceeds buffer limit")
+    end
+    wrap_tagged_frame(tag, fin.1)
+end
+
+pure fn upsert_extra(xs: Seq<DiagExtra, 0, 256>, code: UInt8, val: Utf8<0, 536870912>) -> (Bool, Seq<DiagExtra, 0, 256>)
+    let n: UInt64 = xs.len()
+    let found: Int64 = repeat max_iters 257 with i: UInt64 = 0u64
+        if i >= n then break -1i64 end
+        if xs.get(i).unwrap_or(DiagExtra { code: 0u8, val: "" }).code == code then break (i as Int64) end
+        continue(i + 1u64)
+    end
+    if found < 0i64 then
+        let ap: Result<Seq<DiagExtra, 0, 256>, Unit> = xs.append(DiagExtra { code: code, val: val })
+        match ap Ok(o) -> (true, o) Err(_) -> (false, xs) end
+    else
+        let rep: (Bool, Seq<DiagExtra, 0, 256>) = repeat max_iters 257 with i: UInt64 = 0u64, out: Seq<DiagExtra, 0, 256> = []
+            if i >= n then break (true, out) end
+            let item: DiagExtra = if (i as Int64) == found then
+                DiagExtra { code: code, val: val }
+            else
+                xs.get(i).unwrap_or(DiagExtra { code: 0u8, val: "" })
+            end
+            let ap: Result<Seq<DiagExtra, 0, 256>, Unit> = out.append(item)
+            let step: (Bool, Seq<DiagExtra, 0, 256>) = match ap Ok(o) -> (true, o) Err(_) -> (false, out) end
+            if !step.0 then break (false, xs) end
+            continue(i + 1u64, step.1)
+        end
+        rep
+    end
+end
+
+export pure fn decode_diagnostic_fields(payload: Bytes<0, 536870912>) -> DiagDecodeOut
+    let n: UInt64 = payload.len()
+    repeat max_iters 65536 with pos: UInt64 = 0u64, d: DiagMsg = empty_diag()
+        if pos >= n then
+            break DiagDecodeOut { ok: false, diag: empty_diag(), err_code: 3i64, err_msg: "diagnostic message missing terminator" }
+        end
+        let code: UInt8 = payload.at(pos).unwrap_or(0u8)
+        let after_code: UInt64 = pos + 1u64
+        if code == 0u8 then
+            if after_code != n then
+                break DiagDecodeOut { ok: false, diag: empty_diag(), err_code: 3i64, err_msg: "trailing bytes after diagnostic terminator" }
+            end
+            break DiagDecodeOut { ok: true, diag: d, err_code: 0i64, err_msg: "" }
+        end
+        let cs: (Bool, Utf8<0, 536870912>, UInt64, Utf8<0, 512>) = read_cstring_at(payload, after_code)
+        if !cs.0 then
+            break DiagDecodeOut { ok: false, diag: empty_diag(), err_code: 3i64, err_msg: cs.3 }
+        end
+        let val: Utf8<0, 536870912> = cs.1
+        let nxt_pos: UInt64 = cs.2
+        if code == 80u8 || code == 112u8 || code == 76u8 then
+            let iv: (Bool, Int32) = parse_nonneg_i32(val)
+            if !iv.0 then
+                break DiagDecodeOut { ok: false, diag: empty_diag(), err_code: 3i64, err_msg: "invalid integer for diagnostic field" }
+            end
+            let nd: DiagMsg = if code == 80u8 then
+                DiagMsg {
+                    severity: d.severity, severity_unlocalized: d.severity_unlocalized, code: d.code, message: d.message,
+                    detail: d.detail, hint: d.hint, position: iv.1, internal_position: d.internal_position,
+                    internal_query: d.internal_query, where_ctx: d.where_ctx, schema_name: d.schema_name, table_name: d.table_name,
+                    column_name: d.column_name, data_type_name: d.data_type_name, constraint_name: d.constraint_name,
+                    file_name: d.file_name, line: d.line, routine: d.routine, extra: d.extra
+                }
+            else
+                if code == 112u8 then
+                    DiagMsg {
+                        severity: d.severity, severity_unlocalized: d.severity_unlocalized, code: d.code, message: d.message,
+                        detail: d.detail, hint: d.hint, position: d.position, internal_position: iv.1,
+                        internal_query: d.internal_query, where_ctx: d.where_ctx, schema_name: d.schema_name, table_name: d.table_name,
+                        column_name: d.column_name, data_type_name: d.data_type_name, constraint_name: d.constraint_name,
+                        file_name: d.file_name, line: d.line, routine: d.routine, extra: d.extra
+                    }
+                else
+                    DiagMsg {
+                        severity: d.severity, severity_unlocalized: d.severity_unlocalized, code: d.code, message: d.message,
+                        detail: d.detail, hint: d.hint, position: d.position, internal_position: d.internal_position,
+                        internal_query: d.internal_query, where_ctx: d.where_ctx, schema_name: d.schema_name, table_name: d.table_name,
+                        column_name: d.column_name, data_type_name: d.data_type_name, constraint_name: d.constraint_name,
+                        file_name: d.file_name, line: iv.1, routine: d.routine, extra: d.extra
+                    }
+                end
+            end
+            continue(nxt_pos, nd)
+        else
+            let nd: (Bool, DiagMsg) = match code
+                83u8 -> (true, DiagMsg { severity: val, severity_unlocalized: d.severity_unlocalized, code: d.code, message: d.message, detail: d.detail, hint: d.hint, position: d.position, internal_position: d.internal_position, internal_query: d.internal_query, where_ctx: d.where_ctx, schema_name: d.schema_name, table_name: d.table_name, column_name: d.column_name, data_type_name: d.data_type_name, constraint_name: d.constraint_name, file_name: d.file_name, line: d.line, routine: d.routine, extra: d.extra })
+                86u8 -> (true, DiagMsg { severity: d.severity, severity_unlocalized: val, code: d.code, message: d.message, detail: d.detail, hint: d.hint, position: d.position, internal_position: d.internal_position, internal_query: d.internal_query, where_ctx: d.where_ctx, schema_name: d.schema_name, table_name: d.table_name, column_name: d.column_name, data_type_name: d.data_type_name, constraint_name: d.constraint_name, file_name: d.file_name, line: d.line, routine: d.routine, extra: d.extra })
+                67u8 -> (true, DiagMsg { severity: d.severity, severity_unlocalized: d.severity_unlocalized, code: val, message: d.message, detail: d.detail, hint: d.hint, position: d.position, internal_position: d.internal_position, internal_query: d.internal_query, where_ctx: d.where_ctx, schema_name: d.schema_name, table_name: d.table_name, column_name: d.column_name, data_type_name: d.data_type_name, constraint_name: d.constraint_name, file_name: d.file_name, line: d.line, routine: d.routine, extra: d.extra })
+                77u8 -> (true, DiagMsg { severity: d.severity, severity_unlocalized: d.severity_unlocalized, code: d.code, message: val, detail: d.detail, hint: d.hint, position: d.position, internal_position: d.internal_position, internal_query: d.internal_query, where_ctx: d.where_ctx, schema_name: d.schema_name, table_name: d.table_name, column_name: d.column_name, data_type_name: d.data_type_name, constraint_name: d.constraint_name, file_name: d.file_name, line: d.line, routine: d.routine, extra: d.extra })
+                68u8 -> (true, DiagMsg { severity: d.severity, severity_unlocalized: d.severity_unlocalized, code: d.code, message: d.message, detail: val, hint: d.hint, position: d.position, internal_position: d.internal_position, internal_query: d.internal_query, where_ctx: d.where_ctx, schema_name: d.schema_name, table_name: d.table_name, column_name: d.column_name, data_type_name: d.data_type_name, constraint_name: d.constraint_name, file_name: d.file_name, line: d.line, routine: d.routine, extra: d.extra })
+                72u8 -> (true, DiagMsg { severity: d.severity, severity_unlocalized: d.severity_unlocalized, code: d.code, message: d.message, detail: d.detail, hint: val, position: d.position, internal_position: d.internal_position, internal_query: d.internal_query, where_ctx: d.where_ctx, schema_name: d.schema_name, table_name: d.table_name, column_name: d.column_name, data_type_name: d.data_type_name, constraint_name: d.constraint_name, file_name: d.file_name, line: d.line, routine: d.routine, extra: d.extra })
+                113u8 -> (true, DiagMsg { severity: d.severity, severity_unlocalized: d.severity_unlocalized, code: d.code, message: d.message, detail: d.detail, hint: d.hint, position: d.position, internal_position: d.internal_position, internal_query: val, where_ctx: d.where_ctx, schema_name: d.schema_name, table_name: d.table_name, column_name: d.column_name, data_type_name: d.data_type_name, constraint_name: d.constraint_name, file_name: d.file_name, line: d.line, routine: d.routine, extra: d.extra })
+                87u8 -> (true, DiagMsg { severity: d.severity, severity_unlocalized: d.severity_unlocalized, code: d.code, message: d.message, detail: d.detail, hint: d.hint, position: d.position, internal_position: d.internal_position, internal_query: d.internal_query, where_ctx: val, schema_name: d.schema_name, table_name: d.table_name, column_name: d.column_name, data_type_name: d.data_type_name, constraint_name: d.constraint_name, file_name: d.file_name, line: d.line, routine: d.routine, extra: d.extra })
+                115u8 -> (true, DiagMsg { severity: d.severity, severity_unlocalized: d.severity_unlocalized, code: d.code, message: d.message, detail: d.detail, hint: d.hint, position: d.position, internal_position: d.internal_position, internal_query: d.internal_query, where_ctx: d.where_ctx, schema_name: val, table_name: d.table_name, column_name: d.column_name, data_type_name: d.data_type_name, constraint_name: d.constraint_name, file_name: d.file_name, line: d.line, routine: d.routine, extra: d.extra })
+                116u8 -> (true, DiagMsg { severity: d.severity, severity_unlocalized: d.severity_unlocalized, code: d.code, message: d.message, detail: d.detail, hint: d.hint, position: d.position, internal_position: d.internal_position, internal_query: d.internal_query, where_ctx: d.where_ctx, schema_name: d.schema_name, table_name: val, column_name: d.column_name, data_type_name: d.data_type_name, constraint_name: d.constraint_name, file_name: d.file_name, line: d.line, routine: d.routine, extra: d.extra })
+                99u8 -> (true, DiagMsg { severity: d.severity, severity_unlocalized: d.severity_unlocalized, code: d.code, message: d.message, detail: d.detail, hint: d.hint, position: d.position, internal_position: d.internal_position, internal_query: d.internal_query, where_ctx: d.where_ctx, schema_name: d.schema_name, table_name: d.table_name, column_name: val, data_type_name: d.data_type_name, constraint_name: d.constraint_name, file_name: d.file_name, line: d.line, routine: d.routine, extra: d.extra })
+                100u8 -> (true, DiagMsg { severity: d.severity, severity_unlocalized: d.severity_unlocalized, code: d.code, message: d.message, detail: d.detail, hint: d.hint, position: d.position, internal_position: d.internal_position, internal_query: d.internal_query, where_ctx: d.where_ctx, schema_name: d.schema_name, table_name: d.table_name, column_name: d.column_name, data_type_name: val, constraint_name: d.constraint_name, file_name: d.file_name, line: d.line, routine: d.routine, extra: d.extra })
+                110u8 -> (true, DiagMsg { severity: d.severity, severity_unlocalized: d.severity_unlocalized, code: d.code, message: d.message, detail: d.detail, hint: d.hint, position: d.position, internal_position: d.internal_position, internal_query: d.internal_query, where_ctx: d.where_ctx, schema_name: d.schema_name, table_name: d.table_name, column_name: d.column_name, data_type_name: d.data_type_name, constraint_name: val, file_name: d.file_name, line: d.line, routine: d.routine, extra: d.extra })
+                70u8 -> (true, DiagMsg { severity: d.severity, severity_unlocalized: d.severity_unlocalized, code: d.code, message: d.message, detail: d.detail, hint: d.hint, position: d.position, internal_position: d.internal_position, internal_query: d.internal_query, where_ctx: d.where_ctx, schema_name: d.schema_name, table_name: d.table_name, column_name: d.column_name, data_type_name: d.data_type_name, constraint_name: d.constraint_name, file_name: val, line: d.line, routine: d.routine, extra: d.extra })
+                82u8 -> (true, DiagMsg { severity: d.severity, severity_unlocalized: d.severity_unlocalized, code: d.code, message: d.message, detail: d.detail, hint: d.hint, position: d.position, internal_position: d.internal_position, internal_query: d.internal_query, where_ctx: d.where_ctx, schema_name: d.schema_name, table_name: d.table_name, column_name: d.column_name, data_type_name: d.data_type_name, constraint_name: d.constraint_name, file_name: d.file_name, line: d.line, routine: val, extra: d.extra })
+                _ ->
+                    let ue: (Bool, Seq<DiagExtra, 0, 256>) = upsert_extra(d.extra, code, val)
+                    (ue.0, DiagMsg { severity: d.severity, severity_unlocalized: d.severity_unlocalized, code: d.code, message: d.message, detail: d.detail, hint: d.hint, position: d.position, internal_position: d.internal_position, internal_query: d.internal_query, where_ctx: d.where_ctx, schema_name: d.schema_name, table_name: d.table_name, column_name: d.column_name, data_type_name: d.data_type_name, constraint_name: d.constraint_name, file_name: d.file_name, line: d.line, routine: d.routine, extra: ue.1 })
+                end
+            end
+            if !nd.0 then
+                break DiagDecodeOut { ok: false, diag: empty_diag(), err_code: 3i64, err_msg: "too many extra diagnostic fields" }
+            end
+            continue(nxt_pos, nd.1)
+        end
+    end
+end
+
+# ---------------------------------------------------------------------------
+# Frontend Message Encoding and Decoding (frontend.go)
+# ---------------------------------------------------------------------------
+
+pure fn cmp_kv_key(a: KVParam, b: KVParam) -> Int8
+    let la: UInt64 = a.key.byte_len()
+    let lb: UInt64 = b.key.byte_len()
+    let n: UInt64 = if la < lb then la else lb end
+    let d: Int8 = repeat max_iters 4194304 with i: UInt64 = 0u64
+        if i >= n then break 0i8 end
+        let ba: UInt8 = a.key.byte_at(i).unwrap_or(0u8)
+        let bb: UInt8 = b.key.byte_at(i).unwrap_or(0u8)
+        if ba < bb then break -1i8 end
+        if ba > bb then break 1i8 end
+        continue(i + 1u64)
+    end
+    if d != 0i8 then d else if la < lb then -1i8 else if la > lb then 1i8 else 0i8 end end end
+end
+
+export pure fn encode_startup_message(protocol_version: Int32, params: Seq<KVParam, 0, 65536>) -> BytesOutcome
+    let ver: Int32 = if protocol_version == 0i32 then 196608i32 else protocol_version end
+    let n: UInt64 = params.len()
+    let key_ok: Bool = repeat max_iters 65537 with i: UInt64 = 0u64
+        if i >= n then break true end
+        let kv: KVParam = params.get(i).unwrap_or(KVParam { key: "", val: "" })
+        if kv.key.byte_len() == 0u64 then break false end
+        continue(i + 1u64)
+    end
+    if !key_ok then
+        return fail_bytes(3i64, "startup parameter key cannot be empty")
+    end
+    let sorted: Seq<KVParam, 0, 65536> = params.sort(cmp_kv_key)
+    let body_res: (Bool, BytesAcc, Utf8<0, 512>) = repeat max_iters 65537 with i: UInt64 = 0u64, acc: BytesAcc = acc_new()
+        if i >= n then break (true, acc, "") end
+        let kv: KVParam = sorted.get(i).unwrap_or(KVParam { key: "", val: "" })
+        let ck: (Bool, Bytes<0, 536870912>, Utf8<0, 512>) = encode_cstring(kv.key)
+        if !ck.0 then break (false, acc, ck.2) end
+        let cv: (Bool, Bytes<0, 536870912>, Utf8<0, 512>) = encode_cstring(kv.val)
+        if !cv.0 then break (false, acc, cv.2) end
+        let na: BytesAcc = acc_push(acc_push(acc, ck.1), cv.1)
+        if na.overflow then break (false, na, "startup message overflow") end
+        continue(i + 1u64, na)
+    end
+    if !body_res.0 then
+        return fail_bytes(3i64, body_res.2)
+    end
+    let fin: (Bool, Bytes<0, 536870912>) = acc_finish(acc_push(body_res.1, b"\x00"))
+    if !fin.0 then
+        return fail_bytes(1i64, "startup message exceeds buffer limit")
+    end
+    wrap_startup_frame(ver, fin.1)
+end
+
+export pure fn encode_ssl_request() -> Bytes<8, 8>
+    be_i32(8i32).concat(be_i32(80877103i32))
+end
+
+export pure fn encode_cancel_request(pid: Int32, secret_key: Int32) -> Bytes<16, 16>
+    (be_i32(16i32).concat(be_i32(80877102i32))).concat(be_i32(pid).concat(be_i32(secret_key)))
+end
+
+export pure fn encode_password_message(password: Utf8<0, 536870912>) -> BytesOutcome
+    let cs: (Bool, Bytes<0, 536870912>, Utf8<0, 512>) = encode_cstring(password)
+    if !cs.0 then
+        return fail_bytes(3i64, cs.2)
+    end
+    wrap_tagged_frame(112u8, cs.1)
+end
+
+export pure fn encode_sasl_initial_response(mechanism: Utf8<0, 536870912>, data: Option<Bytes<0, 536870912>>) -> BytesOutcome
+    let ms: (Bool, Bytes<0, 536870912>, Utf8<0, 512>) = encode_cstring(mechanism)
+    if !ms.0 then
+        return fail_bytes(3i64, ms.2)
+    end
+    match data
+        None ->
+            let j: (Bool, Bytes<0, 536870912>) = join_two(ms.1, be_i32(-1i32))
+            if !j.0 then
+                return fail_bytes(1i64, "SASLInitialResponse exceeds buffer limit")
+            end
+            wrap_tagged_frame(112u8, j.1)
+        end
+        Some(raw) ->
+            let n: Int64 = raw.len() as Int64
+            if n > 2147483647i64 then
+                return fail_bytes(1i64, join_str2_512("SASL initial response length overflows int32: ", fmt_i64(n)))
+            end
+            let j1: (Bool, Bytes<0, 536870912>) = join_two(ms.1, be_i32(n as Int32))
+            if !j1.0 then
+                return fail_bytes(1i64, "SASLInitialResponse exceeds buffer limit")
+            end
+            let j2: (Bool, Bytes<0, 536870912>) = join_two(j1.1, raw)
+            if !j2.0 then
+                return fail_bytes(1i64, "SASLInitialResponse exceeds buffer limit")
+            end
+            wrap_tagged_frame(112u8, j2.1)
+        end
+    end
+end
+
+export pure fn encode_sasl_response(data: Bytes<0, 536870912>) -> BytesOutcome
+    wrap_tagged_frame(112u8, data)
+end
+
+export pure fn encode_query(query: Utf8<0, 536870912>) -> BytesOutcome
+    let cs: (Bool, Bytes<0, 536870912>, Utf8<0, 512>) = encode_cstring(query)
+    if !cs.0 then
+        return fail_bytes(3i64, cs.2)
+    end
+    wrap_tagged_frame(81u8, cs.1)
+end
+
+export pure fn encode_parse(name: Utf8<0, 536870912>, query: Utf8<0, 536870912>, param_oids: Seq<UInt32, 0, 65536>) -> BytesOutcome
+    let cnt: Int64 = param_oids.len() as Int64
+    if cnt > 32767i64 then
+        return fail_bytes(3i64, join_str2_512("Parse parameter OID count exceeds int16: ", fmt_i64(cnt)))
+    end
+    let cn: (Bool, Bytes<0, 536870912>, Utf8<0, 512>) = encode_cstring(name)
+    if !cn.0 then
+        return fail_bytes(3i64, cn.2)
+    end
+    let cq: (Bool, Bytes<0, 536870912>, Utf8<0, 512>) = encode_cstring(query)
+    if !cq.0 then
+        return fail_bytes(3i64, cq.2)
+    end
+    let a0: BytesAcc = acc_push(acc_push(acc_push(acc_new(), cn.1), cq.1), be_i16(cnt as Int16))
+    let res: (Bool, BytesAcc) = repeat max_iters 32769 with i: UInt64 = 0u64, acc: BytesAcc = a0
+        if i >= (cnt as UInt64) then break (true, acc) end
+        let oid: UInt32 = param_oids.get(i).unwrap_or(0u32)
+        let na: BytesAcc = acc_push(acc, be_u32(oid))
+        if na.overflow then break (false, na) end
+        continue(i + 1u64, na)
+    end
+    if !res.0 then
+        return fail_bytes(1i64, "Parse frame overflow")
+    end
+    let fin: (Bool, Bytes<0, 536870912>) = acc_finish(res.1)
+    if !fin.0 then
+        return fail_bytes(1i64, "Parse frame exceeds buffer limit")
+    end
+    wrap_tagged_frame(80u8, fin.1)
+end
+
+pure fn append_format_codes_acc(acc_in: BytesAcc, codes: Seq<Int16, 0, 65536>) -> (Bool, BytesAcc, Utf8<0, 512>)
+    let cnt: UInt64 = codes.len()
+    let a0: BytesAcc = acc_push(acc_in, be_i16(cnt as Int16))
+    if a0.overflow then
+        return (false, a0, "format codes overflow")
+    end
+    repeat max_iters 32769 with i: UInt64 = 0u64, acc: BytesAcc = a0
+        if i >= cnt then break (true, acc, "") end
+        let code: Int16 = codes.get(i).unwrap_or(0i16)
+        if !is_valid_format_code(code) then
+            break (false, acc, join_str2_512("invalid format code ", fmt_i64(code as Int64)))
+        end
+        let na: BytesAcc = acc_push(acc, be_i16(code))
+        if na.overflow then break (false, na, "format codes overflow") end
+        continue(i + 1u64, na)
+    end
+end
+
+export pure fn encode_bind(
+    portal: Utf8<0, 536870912>,
+    stmt: Utf8<0, 536870912>,
+    param_formats: Seq<Int16, 0, 65536>,
+    params: Seq<Option<Bytes<0, 536870912>>, 0, 65536>,
+    result_formats: Seq<Int16, 0, 65536>
+) -> BytesOutcome
+    if (param_formats.len() as Int64) > 32767i64 then
+        return fail_bytes(3i64, join_str2_512("Bind parameter format code count exceeds int16: ", fmt_i64(param_formats.len() as Int64)))
+    end
+    if (params.len() as Int64) > 32767i64 then
+        return fail_bytes(3i64, join_str2_512("Bind parameter count exceeds int16: ", fmt_i64(params.len() as Int64)))
+    end
+    if (result_formats.len() as Int64) > 32767i64 then
+        return fail_bytes(3i64, join_str2_512("Bind result format code count exceeds int16: ", fmt_i64(result_formats.len() as Int64)))
+    end
+    let cp: (Bool, Bytes<0, 536870912>, Utf8<0, 512>) = encode_cstring(portal)
+    if !cp.0 then
+        return fail_bytes(3i64, cp.2)
+    end
+    let cs: (Bool, Bytes<0, 536870912>, Utf8<0, 512>) = encode_cstring(stmt)
+    if !cs.0 then
+        return fail_bytes(3i64, cs.2)
+    end
+    let a0: BytesAcc = acc_push(acc_push(acc_new(), cp.1), cs.1)
+    let f1: (Bool, BytesAcc, Utf8<0, 512>) = append_format_codes_acc(a0, param_formats)
+    if !f1.0 then
+        return fail_bytes(3i64, f1.2)
+    end
+
+    let pc: UInt64 = params.len()
+    let a1: BytesAcc = acc_push(f1.1, be_i16(pc as Int16))
+    let p_res: (Bool, BytesAcc, Int64, Utf8<0, 512>) = repeat max_iters 32769 with i: UInt64 = 0u64, acc: BytesAcc = a1
+        if i >= pc then break (true, acc, 0i64, "") end
+        let po: Option<Bytes<0, 536870912>> = params.get(i).unwrap_or(None)
+        let step: (Bool, BytesAcc, Int64, Utf8<0, 512>) = match po
+            None ->
+                let na: BytesAcc = acc_push(acc, be_i32(-1i32))
+                if na.overflow then (false, na, 1i64, "Bind frame overflow") else (true, na, 0i64, "") end
+            end
+            Some(pv) ->
+                let plen: Int64 = pv.len() as Int64
+                if plen > 2147483647i64 then
+                    (false, acc, 1i64, "Bind parameter length overflows int32")
+                else
+                    let na: BytesAcc = acc_push(acc_push(acc, be_i32(plen as Int32)), pv)
+                    if na.overflow then (false, na, 1i64, "Bind frame overflow") else (true, na, 0i64, "") end
+                end
+            end
+        end
+        if !step.0 then break step end
+        continue(i + 1u64, step.1)
+    end
+    if !p_res.0 then
+        return fail_bytes(p_res.2, p_res.3)
+    end
+    let f2: (Bool, BytesAcc, Utf8<0, 512>) = append_format_codes_acc(p_res.1, result_formats)
+    if !f2.0 then
+        return fail_bytes(3i64, f2.2)
+    end
+    let fin: (Bool, Bytes<0, 536870912>) = acc_finish(f2.1)
+    if !fin.0 then
+        return fail_bytes(1i64, "Bind frame exceeds buffer limit")
+    end
+    wrap_tagged_frame(66u8, fin.1)
+end
+
+export pure fn encode_execute(portal: Utf8<0, 536870912>, max_rows: Int32) -> BytesOutcome
+    let cp: (Bool, Bytes<0, 536870912>, Utf8<0, 512>) = encode_cstring(portal)
+    if !cp.0 then
+        return fail_bytes(3i64, cp.2)
+    end
+    let j: (Bool, Bytes<0, 536870912>) = join_two(cp.1, be_i32(max_rows))
+    if !j.0 then
+        return fail_bytes(1i64, "Execute frame exceeds buffer limit")
+    end
+    wrap_tagged_frame(69u8, j.1)
+end
+
+export pure fn encode_object_target(tag: UInt8, obj_type: UInt8, name: Utf8<0, 536870912>) -> BytesOutcome
+    if !is_valid_object_type(obj_type) then
+        return fail_bytes(3i64, join_str2_512("invalid object type: ", fmt_i64(obj_type as Int64)))
+    end
+    let cn: (Bool, Bytes<0, 536870912>, Utf8<0, 512>) = encode_cstring(name)
+    if !cn.0 then
+        return fail_bytes(3i64, cn.2)
+    end
+    let j: (Bool, Bytes<0, 536870912>) = join_two(u8_bytes(obj_type), cn.1)
+    if !j.0 then
+        return fail_bytes(1i64, "object target frame exceeds buffer limit")
+    end
+    wrap_tagged_frame(tag, j.1)
+end
+
+export pure fn encode_copy_data(data: Bytes<0, 536870912>) -> BytesOutcome
+    wrap_tagged_frame(100u8, data)
+end
+
+export pure fn encode_copy_fail(message: Utf8<0, 536870912>) -> BytesOutcome
+    let cs: (Bool, Bytes<0, 536870912>, Utf8<0, 512>) = encode_cstring(message)
+    if !cs.0 then
+        return fail_bytes(3i64, cs.2)
+    end
+    wrap_tagged_frame(102u8, cs.1)
+end
+
+pure fn fail_startup_dec(code: Int64, msg: Utf8<0, 512>) -> StartupDecodeOut
+    StartupDecodeOut { ok: false, msg: StartupDecoded.SSLReq, err_code: code, err_msg: msg }
+end
+
+export pure fn decode_startup(payload: Bytes<0, 536870912>) -> StartupDecodeOut
+    let cr: (Bool, Int32, UInt64) = read_i32_at(payload, 0u64)
+    if !cr.0 then
+        return fail_startup_dec(3i64, "truncated int32")
+    end
+    let code: Int32 = cr.1
+    let n: UInt64 = payload.len()
+    if code == 80877103i32 then
+        if cr.2 != n then
+            return fail_startup_dec(3i64, "SSLRequest has trailing bytes")
+        end
+        return StartupDecodeOut { ok: true, msg: StartupDecoded.SSLReq, err_code: 0i64, err_msg: "" }
+    end
+    if code == 80877102i32 then
+        if n - cr.2 != 8u64 then
+            return fail_startup_dec(3i64, "CancelRequest payload length != 12")
+        end
+        let p_r: (Bool, Int32, UInt64) = read_i32_at(payload, cr.2)
+        let s_r: (Bool, Int32, UInt64) = read_i32_at(payload, p_r.2)
+        return StartupDecodeOut { ok: true, msg: StartupDecoded.CancelReq(p_r.1, s_r.1), err_code: 0i64, err_msg: "" }
+    end
+    if code != 196608i32 then
+        return fail_startup_dec(5i64, join_str2_512("unsupported protocol code: ", fmt_i64(code as Int64)))
+    end
+    repeat max_iters 65537 with pos: UInt64 = cr.2, acc: Seq<KVParam, 0, 65536> = []
+        if pos >= n then
+            break fail_startup_dec(3i64, "StartupMessage missing terminator")
+        end
+        if payload.at(pos).unwrap_or(1u8) == 0u8 then
+            if pos + 1u64 != n then
+                break fail_startup_dec(3i64, "StartupMessage has trailing bytes")
+            end
+            break StartupDecodeOut { ok: true, msg: StartupDecoded.StartupMsg(code, acc), err_code: 0i64, err_msg: "" }
+        end
+        let kr: (Bool, Utf8<0, 536870912>, UInt64, Utf8<0, 512>) = read_cstring_at(payload, pos)
+        if !kr.0 then break fail_startup_dec(3i64, kr.3) end
+        let vr: (Bool, Utf8<0, 536870912>, UInt64, Utf8<0, 512>) = read_cstring_at(payload, kr.2)
+        if !vr.0 then break fail_startup_dec(3i64, vr.3) end
+        let ap: Result<Seq<KVParam, 0, 65536>, Unit> = acc.append(KVParam { key: kr.1, val: vr.1 })
+        let step: (Bool, Seq<KVParam, 0, 65536>) = match ap Ok(na) -> (true, na) Err(_) -> (false, acc) end
+        if !step.0 then break fail_startup_dec(3i64, "too many startup parameters") end
+        continue(vr.2, step.1)
+    end
+end
+
+pure fn fail_fe(code: Int64, msg: Utf8<0, 512>) -> FrontendDecodeOut
+    FrontendDecodeOut { ok: false, msg: FrontendDecoded.FeFlush, err_code: code, err_msg: msg }
+end
+
+export pure fn decode_password_message(payload: Bytes<0, 536870912>) -> FrontendDecodeOut
+    let cr: (Bool, Utf8<0, 536870912>, UInt64, Utf8<0, 512>) = read_cstring_at(payload, 0u64)
+    if !cr.0 then
+        return fail_fe(3i64, cr.3)
+    end
+    if cr.2 != payload.len() then
+        return fail_fe(3i64, "PasswordMessage has trailing bytes")
+    end
+    FrontendDecodeOut { ok: true, msg: FrontendDecoded.FePassword(cr.1), err_code: 0i64, err_msg: "" }
+end
+
+export pure fn decode_sasl_initial_response(payload: Bytes<0, 536870912>) -> FrontendDecodeOut
+    let mr: (Bool, Utf8<0, 536870912>, UInt64, Utf8<0, 512>) = read_cstring_at(payload, 0u64)
+    if !mr.0 then
+        return fail_fe(3i64, mr.3)
+    end
+    let lr: (Bool, Int32, UInt64) = read_i32_at(payload, mr.2)
+    if !lr.0 then
+        return fail_fe(3i64, "truncated int32")
+    end
+    let dlen: Int32 = lr.1
+    let rem_len: UInt64 = payload.len() - lr.2
+    if dlen < -1i32 then
+        return fail_fe(3i64, join_str2_512("SASLInitialResponse negative length ", fmt_i64(dlen as Int64)))
+    end
+    if dlen == -1i32 then
+        if rem_len != 0u64 then
+            return fail_fe(3i64, "SASLInitialResponse has trailing bytes")
+        end
+        return FrontendDecodeOut { ok: true, msg: FrontendDecoded.FeSASLInitial(mr.1, None), err_code: 0i64, err_msg: "" }
+    end
+    if rem_len != (dlen as UInt64) then
+        return fail_fe(3i64, "SASLInitialResponse data length mismatch")
+    end
+    let sl: (Bool, Bytes<0, 536870912>) = slice_bytes(payload, lr.2, payload.len())
+    if !sl.0 then
+        return fail_fe(3i64, "slice failed")
+    end
+    FrontendDecodeOut { ok: true, msg: FrontendDecoded.FeSASLInitial(mr.1, Some(sl.1)), err_code: 0i64, err_msg: "" }
+end
+
+export pure fn decode_sasl_response(payload: Bytes<0, 536870912>) -> FrontendDecodeOut
+    let sl: (Bool, Bytes<0, 536870912>) = slice_bytes(payload, 0u64, payload.len())
+    if !sl.0 then
+        return fail_fe(3i64, "slice failed")
+    end
+    FrontendDecodeOut { ok: true, msg: FrontendDecoded.FeSASL(sl.1), err_code: 0i64, err_msg: "" }
+end
+
+pure fn read_format_codes_at(payload: Bytes<0, 536870912>, off: UInt64, label: Utf8<0, 64>) -> (Bool, Seq<Int16, 0, 65536>, UInt64, Utf8<0, 512>)
+    let cr: (Bool, Int16, UInt64) = read_i16_at(payload, off)
+    if !cr.0 then
+        return (false, [], off, "truncated int16")
+    end
+    let cnt: Int16 = cr.1
+    if cnt < 0i16 then
+        return (false, [], off, join_str2_512(label, join_str2_256(" negative format count ", fmt_i64(cnt as Int64))))
+    end
+    let rem_len: UInt64 = payload.len() - cr.2
+    if ((cnt as UInt64) * 2u64) > rem_len then
+        return (false, [], off, join_str2_512(label, " format count exceeds remaining payload"))
+    end
+    if cnt == 0i16 then
+        return (true, [], cr.2, "")
+    end
+    repeat max_iters 32769 with i: Int16 = 0i16, pos: UInt64 = cr.2, acc: I16Acc = i16_acc_new()
+        if i >= cnt then
+            let fin: (Bool, Seq<Int16, 0, 65536>) = i16_acc_finish(acc)
+            if !fin.0 then break (false, [], pos, "format count overflow") end
+            break (true, fin.1, pos, "")
+        end
+        let fr: (Bool, Int16, UInt64) = read_i16_at(payload, pos)
+        if !fr.0 then break (false, [], pos, "truncated int16") end
+        if !is_valid_format_code(fr.1) then
+            break (false, [], pos, join_str2_512("invalid format code ", fmt_i64(fr.1 as Int64)))
+        end
+        let step: (Bool, I16Acc) = i16_acc_push(acc, fr.1)
+        if !step.0 then break (false, [], pos, "format count overflow") end
+        continue(i + 1i16, fr.2, step.1)
+    end
+end
+
+pure fn decode_parse(payload: Bytes<0, 536870912>) -> FrontendDecodeOut
+    let nr: (Bool, Utf8<0, 536870912>, UInt64, Utf8<0, 512>) = read_cstring_at(payload, 0u64)
+    if !nr.0 then
+        return fail_fe(3i64, nr.3)
+    end
+    let qr: (Bool, Utf8<0, 536870912>, UInt64, Utf8<0, 512>) = read_cstring_at(payload, nr.2)
+    if !qr.0 then
+        return fail_fe(3i64, qr.3)
+    end
+    let cr: (Bool, Int16, UInt64) = read_i16_at(payload, qr.2)
+    if !cr.0 then
+        return fail_fe(3i64, "truncated int16")
+    end
+    let cnt: Int16 = cr.1
+    if cnt < 0i16 then
+        return fail_fe(3i64, join_str2_512("Parse negative parameter count ", fmt_i64(cnt as Int64)))
+    end
+    let rem_len: UInt64 = payload.len() - cr.2
+    if rem_len != ((cnt as UInt64) * 4u64) then
+        return fail_fe(3i64, "Parse parameter OID byte length mismatch")
+    end
+    let oids_res: (Bool, Seq<UInt32, 0, 65536>) = repeat max_iters 32769 with i: Int16 = 0i16, pos: UInt64 = cr.2, acc: U32Acc = u32_acc_new()
+        if i >= cnt then
+            break u32_acc_finish(acc)
+        end
+        let ur: (Bool, UInt32, UInt64) = read_u32_at(payload, pos)
+        if !ur.0 then break (false, []) end
+        let step: (Bool, U32Acc) = u32_acc_push(acc, ur.1)
+        if !step.0 then break (false, []) end
+        continue(i + 1i16, ur.2, step.1)
+    end
+    if !oids_res.0 then
+        return fail_fe(3i64, "Parse OID decode failed")
+    end
+    FrontendDecodeOut { ok: true, msg: FrontendDecoded.FeParse(nr.1, qr.1, oids_res.1), err_code: 0i64, err_msg: "" }
+end
+
+pure fn decode_bind(payload: Bytes<0, 536870912>) -> FrontendDecodeOut
+    let pr: (Bool, Utf8<0, 536870912>, UInt64, Utf8<0, 512>) = read_cstring_at(payload, 0u64)
+    if !pr.0 then
+        return fail_fe(3i64, pr.3)
+    end
+    let sr: (Bool, Utf8<0, 536870912>, UInt64, Utf8<0, 512>) = read_cstring_at(payload, pr.2)
+    if !sr.0 then
+        return fail_fe(3i64, sr.3)
+    end
+    let pf: (Bool, Seq<Int16, 0, 65536>, UInt64, Utf8<0, 512>) = read_format_codes_at(payload, sr.2, "Bind parameter")
+    if !pf.0 then
+        return fail_fe(3i64, pf.3)
+    end
+    let pcr: (Bool, Int16, UInt64) = read_i16_at(payload, pf.2)
+    if !pcr.0 then
+        return fail_fe(3i64, "truncated int16")
+    end
+    let pcnt: Int16 = pcr.1
+    if pcnt < 0i16 then
+        return fail_fe(3i64, join_str2_512("Bind negative parameter count ", fmt_i64(pcnt as Int64)))
+    end
+    let rem_len: UInt64 = payload.len() - pcr.2
+    if ((pcnt as UInt64) * 4u64) > rem_len then
+        return fail_fe(3i64, "Bind parameter count exceeds remaining payload")
+    end
+    let params_res: (Bool, Seq<Option<Bytes<0, 536870912>>, 0, 65536>, UInt64, Utf8<0, 512>) = repeat max_iters 32769 with i: Int16 = 0i16, pos: UInt64 = pcr.2, acc: OptBytesAcc = opt_bytes_acc_new()
+        if i >= pcnt then
+            let fin: (Bool, Seq<Option<Bytes<0, 536870912>>, 0, 65536>) = opt_bytes_acc_finish(acc)
+            if !fin.0 then break (false, [], pos, "Bind parameter overflow") end
+            break (true, fin.1, pos, "")
+        end
+        let lr: (Bool, Int32, UInt64) = read_i32_at(payload, pos)
+        if !lr.0 then break (false, [], pos, "truncated int32") end
+        let plen: Int32 = lr.1
+        if plen < -1i32 then
+            break (false, [], pos, join_str2_512("Bind parameter invalid length ", fmt_i64(plen as Int64)))
+        end
+        if plen == -1i32 then
+            let step: (Bool, OptBytesAcc) = opt_bytes_acc_push(acc, None)
+            if !step.0 then break (false, [], pos, "Bind parameter overflow") end
+            continue(i + 1i16, lr.2, step.1)
+        else
+            let rem_after: UInt64 = payload.len() - lr.2
+            if (plen as UInt64) > rem_after then
+                break (false, [], pos, "Bind parameter length exceeds remaining payload")
+            end
+            let end_pos: UInt64 = lr.2 + (plen as UInt64)
+            let sl: (Bool, Bytes<0, 536870912>) = slice_bytes(payload, lr.2, end_pos)
+            if !sl.0 then break (false, [], pos, "Bind parameter slice failed") end
+            let step: (Bool, OptBytesAcc) = opt_bytes_acc_push(acc, Some(sl.1))
+            if !step.0 then break (false, [], pos, "Bind parameter overflow") end
+            continue(i + 1i16, end_pos, step.1)
+        end
+    end
+    if !params_res.0 then
+        return fail_fe(3i64, params_res.3)
+    end
+    let rf: (Bool, Seq<Int16, 0, 65536>, UInt64, Utf8<0, 512>) = read_format_codes_at(payload, params_res.2, "Bind result")
+    if !rf.0 then
+        return fail_fe(3i64, rf.3)
+    end
+    if rf.2 != payload.len() then
+        return fail_fe(3i64, "Bind has trailing bytes")
+    end
+    FrontendDecodeOut {
+        ok: true,
+        msg: FrontendDecoded.FeBind(pr.1, sr.1, pf.1, params_res.1, rf.1),
+        err_code: 0i64,
+        err_msg: ""
+    }
+end
+
+pure fn decode_object_target_at(payload: Bytes<0, 536870912>, name_label: Utf8<0, 32>) -> (Bool, UInt8, Utf8<0, 536870912>, Utf8<0, 512>)
+    if payload.len() < 2u64 then
+        return (false, 0u8, "", join_str2_512(name_label, " payload truncated"))
+    end
+    let obj_type: UInt8 = payload.at(0u64).unwrap_or(0u8)
+    if !is_valid_object_type(obj_type) then
+        return (false, 0u8, "", join_str2_512("invalid object type ", fmt_i64(obj_type as Int64)))
+    end
+    let nr: (Bool, Utf8<0, 536870912>, UInt64, Utf8<0, 512>) = read_cstring_at(payload, 1u64)
+    if !nr.0 then
+        return (false, 0u8, "", nr.3)
+    end
+    if nr.2 != payload.len() then
+        return (false, 0u8, "", join_str2_512(name_label, " has trailing bytes"))
+    end
+    (true, obj_type, nr.1, "")
+end
+
+export pure fn decode_frontend_auth(tag: UInt8, payload: Bytes<0, 536870912>, auth_mode: Int32) -> FrontendDecodeOut
+    match tag
+        112u8 -> match auth_mode
+            0i32 -> decode_password_message(payload)
+            1i32 -> decode_sasl_initial_response(payload)
+            2i32 -> decode_sasl_response(payload)
+            _ -> fail_fe(3i64, join_str2_512("invalid auth mode ", fmt_i64(auth_mode as Int64)))
+        end
+        81u8 ->
+            let qr: (Bool, Utf8<0, 536870912>, UInt64, Utf8<0, 512>) = read_cstring_at(payload, 0u64)
+            if !qr.0 then
+                return fail_fe(3i64, qr.3)
+            end
+            if qr.2 != payload.len() then
+                return fail_fe(3i64, "Query has trailing bytes")
+            end
+            FrontendDecodeOut { ok: true, msg: FrontendDecoded.FeQuery(qr.1), err_code: 0i64, err_msg: "" }
+        end
+        80u8 -> decode_parse(payload)
+        66u8 -> decode_bind(payload)
+        69u8 ->
+            let pr: (Bool, Utf8<0, 536870912>, UInt64, Utf8<0, 512>) = read_cstring_at(payload, 0u64)
+            if !pr.0 then
+                return fail_fe(3i64, pr.3)
+            end
+            let mr: (Bool, Int32, UInt64) = read_i32_at(payload, pr.2)
+            if !mr.0 then
+                return fail_fe(3i64, "truncated int32")
+            end
+            if mr.2 != payload.len() then
+                return fail_fe(3i64, "Execute has trailing bytes")
+            end
+            FrontendDecodeOut { ok: true, msg: FrontendDecoded.FeExecute(pr.1, mr.1), err_code: 0i64, err_msg: "" }
+        end
+        68u8 ->
+            let dr: (Bool, UInt8, Utf8<0, 536870912>, Utf8<0, 512>) = decode_object_target_at(payload, "Describe")
+            if !dr.0 then
+                return fail_fe(3i64, dr.3)
+            end
+            FrontendDecodeOut { ok: true, msg: FrontendDecoded.FeDescribe(dr.1, dr.2), err_code: 0i64, err_msg: "" }
+        end
+        67u8 ->
+            let cr: (Bool, UInt8, Utf8<0, 536870912>, Utf8<0, 512>) = decode_object_target_at(payload, "Close")
+            if !cr.0 then
+                return fail_fe(3i64, cr.3)
+            end
+            FrontendDecodeOut { ok: true, msg: FrontendDecoded.FeClose(cr.1, cr.2), err_code: 0i64, err_msg: "" }
+        end
+        72u8 -> if payload.len() != 0u64 then fail_fe(3i64, "Flush has trailing bytes") else FrontendDecodeOut { ok: true, msg: FrontendDecoded.FeFlush, err_code: 0i64, err_msg: "" } end
+        83u8 -> if payload.len() != 0u64 then fail_fe(3i64, "Sync has trailing bytes") else FrontendDecodeOut { ok: true, msg: FrontendDecoded.FeSync, err_code: 0i64, err_msg: "" } end
+        88u8 -> if payload.len() != 0u64 then fail_fe(3i64, "Terminate has trailing bytes") else FrontendDecodeOut { ok: true, msg: FrontendDecoded.FeTerminate, err_code: 0i64, err_msg: "" } end
+        100u8 ->
+            let sl: (Bool, Bytes<0, 536870912>) = slice_bytes(payload, 0u64, payload.len())
+            if !sl.0 then
+                return fail_fe(3i64, "CopyData slice failed")
+            end
+            FrontendDecodeOut { ok: true, msg: FrontendDecoded.FeCopyData(sl.1), err_code: 0i64, err_msg: "" }
+        end
+        99u8 -> if payload.len() != 0u64 then fail_fe(3i64, "CopyDone has trailing bytes") else FrontendDecodeOut { ok: true, msg: FrontendDecoded.FeCopyDone, err_code: 0i64, err_msg: "" } end
+        102u8 ->
+            let mr: (Bool, Utf8<0, 536870912>, UInt64, Utf8<0, 512>) = read_cstring_at(payload, 0u64)
+            if !mr.0 then
+                return fail_fe(3i64, mr.3)
+            end
+            if mr.2 != payload.len() then
+                return fail_fe(3i64, "CopyFail has trailing bytes")
+            end
+            FrontendDecodeOut { ok: true, msg: FrontendDecoded.FeCopyFail(mr.1), err_code: 0i64, err_msg: "" }
+        end
+        _ -> fail_fe(4i64, join_str2_512("unknown frontend tag ", fmt_i64(tag as Int64)))
+    end
+end
+
+# ---------------------------------------------------------------------------
+# Backend Message Encoding and Decoding (backend.go)
+# ---------------------------------------------------------------------------
+
+export pure fn encode_auth_empty(auth_type: Int32) -> BytesOutcome
+    wrap_tagged_frame(82u8, be_i32(auth_type))
+end
+
+export pure fn encode_auth_md5(salt: Bytes<4, 4>) -> BytesOutcome
+    let j: (Bool, Bytes<0, 536870912>) = join_two(be_i32(5i32), salt)
+    if !j.0 then
+        return fail_bytes(1i64, "auth md5 overflow")
+    end
+    wrap_tagged_frame(82u8, j.1)
+end
+
+export pure fn encode_auth_data(auth_type: Int32, data: Bytes<0, 536870912>) -> BytesOutcome
+    let j: (Bool, Bytes<0, 536870912>) = join_two(be_i32(auth_type), data)
+    if !j.0 then
+        return fail_bytes(1i64, "auth data exceeds buffer limit")
+    end
+    wrap_tagged_frame(82u8, j.1)
+end
+
+export pure fn encode_auth_sasl(mechanisms: Seq<Utf8<0, 536870912>, 0, 16384>) -> BytesOutcome
+    let n: UInt64 = mechanisms.len()
+    let a0: BytesAcc = acc_push(acc_new(), be_i32(10i32))
+    let res: (Bool, BytesAcc, Utf8<0, 512>) = repeat max_iters 16385 with i: UInt64 = 0u64, acc: BytesAcc = a0
+        if i >= n then break (true, acc, "") end
+        let mech: Utf8<0, 536870912> = mechanisms.get(i).unwrap_or("")
+        if mech.byte_len() == 0u64 then break (false, acc, "empty SASL mechanism name") end
+        let cm: (Bool, Bytes<0, 536870912>, Utf8<0, 512>) = encode_cstring(mech)
+        if !cm.0 then break (false, acc, cm.2) end
+        let na: BytesAcc = acc_push(acc, cm.1)
+        if na.overflow then break (false, na, "auth sasl overflow") end
+        continue(i + 1u64, na)
+    end
+    if !res.0 then
+        return fail_bytes(3i64, res.2)
+    end
+    let fin: (Bool, Bytes<0, 536870912>) = acc_finish(acc_push(res.1, b"\x00"))
+    if !fin.0 then
+        return fail_bytes(1i64, "AuthenticationSASL exceeds buffer limit")
+    end
+    wrap_tagged_frame(82u8, fin.1)
+end
+
+export pure fn encode_backend_key_data(pid: Int32, secret_key: Int32) -> BytesOutcome
+    wrap_tagged_frame(75u8, be_i32(pid).concat(be_i32(secret_key)))
+end
+
+export pure fn encode_command_complete(cmd_tag: Utf8<0, 536870912>) -> BytesOutcome
+    let cs: (Bool, Bytes<0, 536870912>, Utf8<0, 512>) = encode_cstring(cmd_tag)
+    if !cs.0 then
+        return fail_bytes(3i64, cs.2)
+    end
+    wrap_tagged_frame(67u8, cs.1)
+end
+
+export pure fn encode_copy_response(tag: UInt8, overall: Int8, col_formats: Seq<Int16, 0, 65536>) -> BytesOutcome
+    if !is_valid_format_code(overall as Int16) then
+        return fail_bytes(3i64, join_str2_512("invalid format code ", fmt_i64(overall as Int64)))
+    end
+    if (col_formats.len() as Int64) > 32767i64 then
+        return fail_bytes(3i64, join_str2_512("CopyResponse column count exceeds int16: ", fmt_i64(col_formats.len() as Int64)))
+    end
+    let a0: BytesAcc = acc_push(acc_new(), u8_bytes(i8_to_u8(overall)))
+    let res: (Bool, BytesAcc, Utf8<0, 512>) = append_format_codes_acc(a0, col_formats)
+    if !res.0 then
+        return fail_bytes(3i64, res.2)
+    end
+    let fin: (Bool, Bytes<0, 536870912>) = acc_finish(res.1)
+    if !fin.0 then
+        return fail_bytes(1i64, "CopyResponse exceeds buffer limit")
+    end
+    wrap_tagged_frame(tag, fin.1)
+end
+
+export pure fn encode_data_row(values: Seq<Option<Bytes<0, 536870912>>, 0, 65536>) -> BytesOutcome
+    let cnt: Int64 = values.len() as Int64
+    if cnt > 32767i64 then
+        return fail_bytes(3i64, join_str2_512("DataRow column count exceeds int16: ", fmt_i64(cnt)))
+    end
+    let a0: BytesAcc = acc_push(acc_new(), be_i16(cnt as Int16))
+    let res: (Bool, BytesAcc, Int64, Utf8<0, 512>) = repeat max_iters 32769 with i: UInt64 = 0u64, acc: BytesAcc = a0
+        if i >= (cnt as UInt64) then break (true, acc, 0i64, "") end
+        let vo: Option<Bytes<0, 536870912>> = values.get(i).unwrap_or(None)
+        let step: (Bool, BytesAcc, Int64, Utf8<0, 512>) = match vo
+            None ->
+                let na: BytesAcc = acc_push(acc, be_i32(-1i32))
+                if na.overflow then (false, na, 1i64, "DataRow overflow") else (true, na, 0i64, "") end
+            end
+            Some(v) ->
+                let vlen: Int64 = v.len() as Int64
+                if vlen > 2147483647i64 then
+                    (false, acc, 1i64, "DataRow column length overflows int32")
+                else
+                    let na: BytesAcc = acc_push(acc_push(acc, be_i32(vlen as Int32)), v)
+                    if na.overflow then (false, na, 1i64, "DataRow overflow") else (true, na, 0i64, "") end
+                end
+            end
+        end
+        if !step.0 then break step end
+        continue(i + 1u64, step.1)
+    end
+    if !res.0 then
+        return fail_bytes(res.2, res.3)
+    end
+    let fin: (Bool, Bytes<0, 536870912>) = acc_finish(res.1)
+    if !fin.0 then
+        return fail_bytes(1i64, "DataRow exceeds buffer limit")
+    end
+    wrap_tagged_frame(68u8, fin.1)
+end
+
+export pure fn encode_notification_response(pid: Int32, channel: Utf8<0, 536870912>, payload: Utf8<0, 536870912>) -> BytesOutcome
+    let cc: (Bool, Bytes<0, 536870912>, Utf8<0, 512>) = encode_cstring(channel)
+    if !cc.0 then
+        return fail_bytes(3i64, cc.2)
+    end
+    let cp: (Bool, Bytes<0, 536870912>, Utf8<0, 512>) = encode_cstring(payload)
+    if !cp.0 then
+        return fail_bytes(3i64, cp.2)
+    end
+    let j1: (Bool, Bytes<0, 536870912>) = join_two(be_i32(pid), cc.1)
+    if !j1.0 then
+        return fail_bytes(1i64, "NotificationResponse exceeds buffer limit")
+    end
+    let j2: (Bool, Bytes<0, 536870912>) = join_two(j1.1, cp.1)
+    if !j2.0 then
+        return fail_bytes(1i64, "NotificationResponse exceeds buffer limit")
+    end
+    wrap_tagged_frame(65u8, j2.1)
+end
+
+export pure fn encode_parameter_description(param_oids: Seq<UInt32, 0, 65536>) -> BytesOutcome
+    let cnt: Int64 = param_oids.len() as Int64
+    if cnt > 32767i64 then
+        return fail_bytes(3i64, join_str2_512("ParameterDescription count exceeds int16: ", fmt_i64(cnt)))
+    end
+    let a0: BytesAcc = acc_push(acc_new(), be_i16(cnt as Int16))
+    let res: (Bool, BytesAcc) = repeat max_iters 32769 with i: UInt64 = 0u64, acc: BytesAcc = a0
+        if i >= (cnt as UInt64) then break (true, acc) end
+        let oid: UInt32 = param_oids.get(i).unwrap_or(0u32)
+        let na: BytesAcc = acc_push(acc, be_u32(oid))
+        if na.overflow then break (false, na) end
+        continue(i + 1u64, na)
+    end
+    if !res.0 then
+        return fail_bytes(1i64, "ParameterDescription overflow")
+    end
+    let fin: (Bool, Bytes<0, 536870912>) = acc_finish(res.1)
+    if !fin.0 then
+        return fail_bytes(1i64, "ParameterDescription exceeds buffer limit")
+    end
+    wrap_tagged_frame(116u8, fin.1)
+end
+
+export pure fn encode_parameter_status(name: Utf8<0, 536870912>, value: Utf8<0, 536870912>) -> BytesOutcome
+    let cn: (Bool, Bytes<0, 536870912>, Utf8<0, 512>) = encode_cstring(name)
+    if !cn.0 then
+        return fail_bytes(3i64, cn.2)
+    end
+    let cv: (Bool, Bytes<0, 536870912>, Utf8<0, 512>) = encode_cstring(value)
+    if !cv.0 then
+        return fail_bytes(3i64, cv.2)
+    end
+    let j: (Bool, Bytes<0, 536870912>) = join_two(cn.1, cv.1)
+    if !j.0 then
+        return fail_bytes(1i64, "ParameterStatus exceeds buffer limit")
+    end
+    wrap_tagged_frame(83u8, j.1)
+end
+
+export pure fn encode_ready_for_query(tx_status: UInt8) -> BytesOutcome
+    if !is_valid_tx_status(tx_status) then
+        return fail_bytes(3i64, join_str2_512("invalid ReadyForQuery status ", fmt_i64(tx_status as Int64)))
+    end
+    wrap_tagged_frame(90u8, u8_bytes(tx_status))
+end
+
+export pure fn encode_row_description(fields: Seq<RowFieldIn, 0, 65536>) -> BytesOutcome
+    let cnt: Int64 = fields.len() as Int64
+    if cnt > 32767i64 then
+        return fail_bytes(3i64, join_str2_512("RowDescription field count exceeds int16: ", fmt_i64(cnt)))
+    end
+    let a0: BytesAcc = acc_push(acc_new(), be_i16(cnt as Int16))
+    let res: (Bool, BytesAcc, Int64, Utf8<0, 512>) = repeat max_iters 32769 with i: UInt64 = 0u64, acc: BytesAcc = a0
+        if i >= (cnt as UInt64) then break (true, acc, 0i64, "") end
+        let f: RowFieldIn = fields.get(i).unwrap_or(RowFieldIn { name: "", table_oid: 0u32, column_attr: 0i16, type_oid: 0u32, type_size: 0i16, type_modifier: 0i32, format: 0i16 })
+        if !is_valid_format_code(f.format) then
+            break (false, acc, 3i64, join_str2_512("invalid format code ", fmt_i64(f.format as Int64)))
+        end
+        let cn: (Bool, Bytes<0, 536870912>, Utf8<0, 512>) = encode_cstring(f.name)
+        if !cn.0 then break (false, acc, 3i64, cn.2) end
+        let meta: Bytes<18, 18> = (((be_u32(f.table_oid).concat(be_i16(f.column_attr))).concat(be_u32(f.type_oid).concat(be_i16(f.type_size)))).concat(be_i32(f.type_modifier))).concat(be_i16(f.format))
+        let na: BytesAcc = acc_push(acc_push(acc, cn.1), meta)
+        if na.overflow then break (false, na, 1i64, "RowDescription overflow") end
+        continue(i + 1u64, na)
+    end
+    if !res.0 then
+        return fail_bytes(res.2, res.3)
+    end
+    let fin: (Bool, Bytes<0, 536870912>) = acc_finish(res.1)
+    if !fin.0 then
+        return fail_bytes(1i64, "RowDescription exceeds buffer limit")
+    end
+    wrap_tagged_frame(84u8, fin.1)
+end
+
+pure fn fail_be(code: Int64, msg: Utf8<0, 512>) -> BackendDecodeOut
+    BackendDecodeOut { ok: false, msg: BackendDecoded.BeBindComplete, err_code: code, err_msg: msg }
+end
+
+pure fn ok_be(m: BackendDecoded) -> BackendDecodeOut
+    BackendDecodeOut { ok: true, msg: m, err_code: 0i64, err_msg: "" }
+end
+
+pure fn decode_authentication(payload: Bytes<0, 536870912>) -> BackendDecodeOut
+    let ar: (Bool, Int32, UInt64) = read_i32_at(payload, 0u64)
+    if !ar.0 then
+        return fail_be(3i64, "truncated int32")
+    end
+    let auth_type: Int32 = ar.1
+    let off: UInt64 = ar.2
+    let n: UInt64 = payload.len()
+    match auth_type
+        0i32 -> if off != n then fail_be(3i64, "AuthenticationOk has trailing bytes") else ok_be(BackendDecoded.BeAuthOk) end
+        2i32 -> if off != n then fail_be(3i64, "AuthenticationKerberosV5 has trailing bytes") else ok_be(BackendDecoded.BeAuthKerberosV5) end
+        3i32 -> if off != n then fail_be(3i64, "AuthenticationCleartextPassword has trailing bytes") else ok_be(BackendDecoded.BeAuthCleartext) end
+        5i32 ->
+            if n - off != 4u64 then
+                return fail_be(3i64, "AuthenticationMD5Password salt length != 4")
+            end
+            let sl: Result<Bytes<4, 4>, Unit> = payload.slice(off, n)
+            match sl
+                Ok(salt) -> ok_be(BackendDecoded.BeAuthMD5(salt))
+                Err(_) -> fail_be(3i64, "AuthenticationMD5Password slice failed")
+            end
+        end
+        6i32 -> if off != n then fail_be(3i64, "AuthenticationSCMCredential has trailing bytes") else ok_be(BackendDecoded.BeAuthSCM) end
+        7i32 -> if off != n then fail_be(3i64, "AuthenticationGSS has trailing bytes") else ok_be(BackendDecoded.BeAuthGSS) end
+        8i32 ->
+            let sl: (Bool, Bytes<0, 536870912>) = slice_bytes(payload, off, n)
+            if !sl.0 then
+                return fail_be(3i64, "AuthenticationGSSContinue slice failed")
+            end
+            ok_be(BackendDecoded.BeAuthGSSContinue(sl.1))
+        end
+        9i32 -> if off != n then fail_be(3i64, "AuthenticationSSPI has trailing bytes") else ok_be(BackendDecoded.BeAuthSSPI) end
+        10i32 -> repeat max_iters 16385 with pos: UInt64 = off, mechs: Seq<Utf8<0, 536870912>, 0, 16384> = []
+            if pos >= n then
+                break fail_be(3i64, "AuthenticationSASL missing terminator")
+            end
+            if payload.at(pos).unwrap_or(1u8) == 0u8 then
+                if pos + 1u64 != n then
+                    break fail_be(3i64, "AuthenticationSASL has trailing bytes")
+                end
+                break ok_be(BackendDecoded.BeAuthSASL(mechs))
+            end
+            let mr: (Bool, Utf8<0, 536870912>, UInt64, Utf8<0, 512>) = read_cstring_at(payload, pos)
+            if !mr.0 then break fail_be(3i64, mr.3) end
+            let ap: Result<Seq<Utf8<0, 536870912>, 0, 16384>, Unit> = mechs.append(mr.1)
+            let step: (Bool, Seq<Utf8<0, 536870912>, 0, 16384>) = match ap Ok(nm) -> (true, nm) Err(_) -> (false, mechs) end
+            if !step.0 then break fail_be(3i64, "too many SASL mechanisms") end
+            continue(mr.2, step.1)
+        end
+        11i32 ->
+            let sl: (Bool, Bytes<0, 536870912>) = slice_bytes(payload, off, n)
+            if !sl.0 then
+                return fail_be(3i64, "AuthenticationSASLContinue slice failed")
+            end
+            ok_be(BackendDecoded.BeAuthSASLContinue(sl.1))
+        end
+        12i32 ->
+            let sl: (Bool, Bytes<0, 536870912>) = slice_bytes(payload, off, n)
+            if !sl.0 then
+                return fail_be(3i64, "AuthenticationSASLFinal slice failed")
+            end
+            ok_be(BackendDecoded.BeAuthSASLFinal(sl.1))
+        end
+        _ -> fail_be(6i64, join_str2_512("unsupported auth type ", fmt_i64(auth_type as Int64)))
+    end
+end
+
+pure fn decode_copy_response_fields(payload: Bytes<0, 536870912>) -> (Bool, Int8, Seq<Int16, 0, 65536>, Utf8<0, 512>)
+    if payload.len() < 3u64 then
+        return (false, 0i8, [], "CopyResponse truncated")
+    end
+    let overall: Int8 = u8_to_i8(payload.at(0u64).unwrap_or(0u8))
+    if !is_valid_format_code(overall as Int16) then
+        return (false, 0i8, [], join_str2_512("invalid format code ", fmt_i64(overall as Int64)))
+    end
+    let cr: (Bool, Int16, UInt64) = read_i16_at(payload, 1u64)
+    let col_cnt: Int16 = cr.1
+    if col_cnt < 0i16 then
+        return (false, 0i8, [], join_str2_512("CopyResponse negative column count ", fmt_i64(col_cnt as Int64)))
+    end
+    let rem_len: UInt64 = payload.len() - cr.2
+    if rem_len != ((col_cnt as UInt64) * 2u64) then
+        return (false, 0i8, [], "CopyResponse format byte length mismatch")
+    end
+    if col_cnt == 0i16 then
+        return (true, overall, [], "")
+    end
+    repeat max_iters 32769 with i: Int16 = 0i16, pos: UInt64 = cr.2, cols: I16Acc = i16_acc_new()
+        if i >= col_cnt then
+            let fin: (Bool, Seq<Int16, 0, 65536>) = i16_acc_finish(cols)
+            if !fin.0 then break (false, 0i8, [], "CopyResponse column overflow") end
+            break (true, overall, fin.1, "")
+        end
+        let fr: (Bool, Int16, UInt64) = read_i16_at(payload, pos)
+        if !fr.0 then break (false, 0i8, [], "truncated int16") end
+        if !is_valid_format_code(fr.1) then
+            break (false, 0i8, [], join_str2_512("invalid format code ", fmt_i64(fr.1 as Int64)))
+        end
+        let step: (Bool, I16Acc) = i16_acc_push(cols, fr.1)
+        if !step.0 then break (false, 0i8, [], "CopyResponse column overflow") end
+        continue(i + 1i16, fr.2, step.1)
+    end
+end
+
+pure fn decode_data_row(payload: Bytes<0, 536870912>) -> BackendDecodeOut
+    let cr: (Bool, Int16, UInt64) = read_i16_at(payload, 0u64)
+    if !cr.0 then
+        return fail_be(3i64, "truncated int16")
+    end
+    let col_cnt: Int16 = cr.1
+    if col_cnt < 0i16 then
+        return fail_be(3i64, join_str2_512("DataRow negative column count ", fmt_i64(col_cnt as Int64)))
+    end
+    let rem_len: UInt64 = payload.len() - cr.2
+    if ((col_cnt as UInt64) * 4u64) > rem_len then
+        return fail_be(3i64, "DataRow column count exceeds remaining payload")
+    end
+    repeat max_iters 32769 with i: Int16 = 0i16, pos: UInt64 = cr.2, vals: OptBytesAcc = opt_bytes_acc_new()
+        if i >= col_cnt then
+            if pos != payload.len() then
+                break fail_be(3i64, "DataRow has trailing bytes")
+            end
+            let fin: (Bool, Seq<Option<Bytes<0, 536870912>>, 0, 65536>) = opt_bytes_acc_finish(vals)
+            if !fin.0 then break fail_be(3i64, "DataRow overflow") end
+            break ok_be(BackendDecoded.BeDataRow(fin.1))
+        end
+        let lr: (Bool, Int32, UInt64) = read_i32_at(payload, pos)
+        if !lr.0 then break fail_be(3i64, "truncated int32") end
+        let vlen: Int32 = lr.1
+        if vlen < -1i32 then
+            break fail_be(3i64, join_str2_512("DataRow column invalid length ", fmt_i64(vlen as Int64)))
+        end
+        if vlen == -1i32 then
+            let step: (Bool, OptBytesAcc) = opt_bytes_acc_push(vals, None)
+            if !step.0 then break fail_be(3i64, "DataRow overflow") end
+            continue(i + 1i16, lr.2, step.1)
+        else
+            let rem_after: UInt64 = payload.len() - lr.2
+            if (vlen as UInt64) > rem_after then
+                break fail_be(3i64, "DataRow column length exceeds remaining payload")
+            end
+            let end_pos: UInt64 = lr.2 + (vlen as UInt64)
+            let sl: (Bool, Bytes<0, 536870912>) = slice_bytes(payload, lr.2, end_pos)
+            if !sl.0 then break fail_be(3i64, "DataRow slice failed") end
+            let step: (Bool, OptBytesAcc) = opt_bytes_acc_push(vals, Some(sl.1))
+            if !step.0 then break fail_be(3i64, "DataRow overflow") end
+            continue(i + 1i16, end_pos, step.1)
+        end
+    end
+end
+
+pure fn decode_parameter_description(payload: Bytes<0, 536870912>) -> BackendDecodeOut
+    let cr: (Bool, Int16, UInt64) = read_i16_at(payload, 0u64)
+    if !cr.0 then
+        return fail_be(3i64, "truncated int16")
+    end
+    let cnt: Int16 = cr.1
+    if cnt < 0i16 then
+        return fail_be(3i64, join_str2_512("ParameterDescription negative count ", fmt_i64(cnt as Int64)))
+    end
+    let rem_len: UInt64 = payload.len() - cr.2
+    if rem_len != ((cnt as UInt64) * 4u64) then
+        return fail_be(3i64, "ParameterDescription OID byte length mismatch")
+    end
+    repeat max_iters 32769 with i: Int16 = 0i16, pos: UInt64 = cr.2, oids: U32Acc = u32_acc_new()
+        if i >= cnt then
+            let fin: (Bool, Seq<UInt32, 0, 65536>) = u32_acc_finish(oids)
+            if !fin.0 then break fail_be(3i64, "ParameterDescription overflow") end
+            break ok_be(BackendDecoded.BeParameterDescription(fin.1))
+        end
+        let ur: (Bool, UInt32, UInt64) = read_u32_at(payload, pos)
+        if !ur.0 then break fail_be(3i64, "truncated uint32") end
+        let step: (Bool, U32Acc) = u32_acc_push(oids, ur.1)
+        if !step.0 then break fail_be(3i64, "ParameterDescription overflow") end
+        continue(i + 1i16, ur.2, step.1)
+    end
+end
+
+pure fn decode_row_description(payload: Bytes<0, 536870912>) -> BackendDecodeOut
+    let cr: (Bool, Int16, UInt64) = read_i16_at(payload, 0u64)
+    if !cr.0 then
+        return fail_be(3i64, "truncated int16")
+    end
+    let cnt: Int16 = cr.1
+    if cnt < 0i16 then
+        return fail_be(3i64, join_str2_512("RowDescription negative field count ", fmt_i64(cnt as Int64)))
+    end
+    let rem_len: UInt64 = payload.len() - cr.2
+    if ((cnt as UInt64) * 19u64) > rem_len then
+        return fail_be(3i64, "RowDescription field count exceeds remaining payload")
+    end
+    repeat max_iters 32769 with i: Int16 = 0i16, pos: UInt64 = cr.2, fields: RowFieldAcc = row_field_acc_new()
+        if i >= cnt then
+            if pos != payload.len() then
+                break fail_be(3i64, "RowDescription has trailing bytes")
+            end
+            let fin: (Bool, Seq<RowFieldIn, 0, 65536>) = row_field_acc_finish(fields)
+            if !fin.0 then break fail_be(3i64, "RowDescription overflow") end
+            break ok_be(BackendDecoded.BeRowDescription(fin.1))
+        end
+        let nr: (Bool, Utf8<0, 536870912>, UInt64, Utf8<0, 512>) = read_cstring_at(payload, pos)
+        if !nr.0 then break fail_be(3i64, nr.3) end
+        if (payload.len() - nr.2) < 18u64 then
+            break fail_be(3i64, "RowDescription field truncated")
+        end
+        let f_toid: (Bool, UInt32, UInt64) = read_u32_at(payload, nr.2)
+        let f_attr: (Bool, Int16, UInt64) = read_i16_at(payload, f_toid.2)
+        let f_tyoid: (Bool, UInt32, UInt64) = read_u32_at(payload, f_attr.2)
+        let f_tysz: (Bool, Int16, UInt64) = read_i16_at(payload, f_tyoid.2)
+        let f_tymod: (Bool, Int32, UInt64) = read_i32_at(payload, f_tysz.2)
+        let f_fmt: (Bool, Int16, UInt64) = read_i16_at(payload, f_tymod.2)
+        if !is_valid_format_code(f_fmt.1) then
+            break fail_be(3i64, join_str2_512("invalid format code ", fmt_i64(f_fmt.1 as Int64)))
+        end
+        let rf: RowFieldIn = RowFieldIn {
+            name: nr.1,
+            table_oid: f_toid.1,
+            column_attr: f_attr.1,
+            type_oid: f_tyoid.1,
+            type_size: f_tysz.1,
+            type_modifier: f_tymod.1,
+            format: f_fmt.1
+        }
+        let step: (Bool, RowFieldAcc) = row_field_acc_push(fields, rf)
+        if !step.0 then break fail_be(3i64, "RowDescription overflow") end
+        continue(i + 1i16, f_fmt.2, step.1)
+    end
+end
+
+export pure fn decode_backend(tag: UInt8, payload: Bytes<0, 536870912>) -> BackendDecodeOut
+    let n: UInt64 = payload.len()
+    match tag
+        82u8 -> decode_authentication(payload)
+        75u8 ->
+            if n != 8u64 then
+                return fail_be(3i64, "BackendKeyData length != 8")
+            end
+            let p_r: (Bool, Int32, UInt64) = read_i32_at(payload, 0u64)
+            let s_r: (Bool, Int32, UInt64) = read_i32_at(payload, 4u64)
+            ok_be(BackendDecoded.BeBackendKeyData(p_r.1, s_r.1))
+        end
+        50u8 -> if n != 0u64 then fail_be(3i64, "BindComplete has trailing bytes") else ok_be(BackendDecoded.BeBindComplete) end
+        51u8 -> if n != 0u64 then fail_be(3i64, "CloseComplete has trailing bytes") else ok_be(BackendDecoded.BeCloseComplete) end
+        67u8 ->
+            let cr: (Bool, Utf8<0, 536870912>, UInt64, Utf8<0, 512>) = read_cstring_at(payload, 0u64)
+            if !cr.0 then
+                return fail_be(3i64, cr.3)
+            end
+            if cr.2 != n then
+                return fail_be(3i64, "CommandComplete has trailing bytes")
+            end
+            ok_be(BackendDecoded.BeCommandComplete(cr.1))
+        end
+        71u8 ->
+            let cf: (Bool, Int8, Seq<Int16, 0, 65536>, Utf8<0, 512>) = decode_copy_response_fields(payload)
+            if !cf.0 then fail_be(3i64, cf.3) else ok_be(BackendDecoded.BeCopyInResponse(cf.1, cf.2)) end
+        end
+        72u8 ->
+            let cf: (Bool, Int8, Seq<Int16, 0, 65536>, Utf8<0, 512>) = decode_copy_response_fields(payload)
+            if !cf.0 then fail_be(3i64, cf.3) else ok_be(BackendDecoded.BeCopyOutResponse(cf.1, cf.2)) end
+        end
+        87u8 ->
+            let cf: (Bool, Int8, Seq<Int16, 0, 65536>, Utf8<0, 512>) = decode_copy_response_fields(payload)
+            if !cf.0 then fail_be(3i64, cf.3) else ok_be(BackendDecoded.BeCopyBothResponse(cf.1, cf.2)) end
+        end
+        100u8 ->
+            let sl: (Bool, Bytes<0, 536870912>) = slice_bytes(payload, 0u64, n)
+            if !sl.0 then fail_be(3i64, "CopyData slice failed") else ok_be(BackendDecoded.BeCopyData(sl.1)) end
+        end
+        99u8 -> if n != 0u64 then fail_be(3i64, "CopyDone has trailing bytes") else ok_be(BackendDecoded.BeCopyDone) end
+        68u8 -> decode_data_row(payload)
+        73u8 -> if n != 0u64 then fail_be(3i64, "EmptyQueryResponse has trailing bytes") else ok_be(BackendDecoded.BeEmptyQueryResponse) end
+        69u8 ->
+            let dr: DiagDecodeOut = decode_diagnostic_fields(payload)
+            if !dr.ok then fail_be(dr.err_code, dr.err_msg) else ok_be(BackendDecoded.BeErrorResponse(dr.diag)) end
+        end
+        110u8 -> if n != 0u64 then fail_be(3i64, "NoData has trailing bytes") else ok_be(BackendDecoded.BeNoData) end
+        78u8 ->
+            let dr: DiagDecodeOut = decode_diagnostic_fields(payload)
+            if !dr.ok then fail_be(dr.err_code, dr.err_msg) else ok_be(BackendDecoded.BeNoticeResponse(dr.diag)) end
+        end
+        65u8 ->
+            let pr: (Bool, Int32, UInt64) = read_i32_at(payload, 0u64)
+            if !pr.0 then
+                return fail_be(3i64, "truncated int32")
+            end
+            let cr: (Bool, Utf8<0, 536870912>, UInt64, Utf8<0, 512>) = read_cstring_at(payload, pr.2)
+            if !cr.0 then
+                return fail_be(3i64, cr.3)
+            end
+            let plr: (Bool, Utf8<0, 536870912>, UInt64, Utf8<0, 512>) = read_cstring_at(payload, cr.2)
+            if !plr.0 then
+                return fail_be(3i64, plr.3)
+            end
+            if plr.2 != n then
+                return fail_be(3i64, "NotificationResponse has trailing bytes")
+            end
+            ok_be(BackendDecoded.BeNotificationResponse(pr.1, cr.1, plr.1))
+        end
+        116u8 -> decode_parameter_description(payload)
+        83u8 ->
+            let nr: (Bool, Utf8<0, 536870912>, UInt64, Utf8<0, 512>) = read_cstring_at(payload, 0u64)
+            if !nr.0 then
+                return fail_be(3i64, nr.3)
+            end
+            let vr: (Bool, Utf8<0, 536870912>, UInt64, Utf8<0, 512>) = read_cstring_at(payload, nr.2)
+            if !vr.0 then
+                return fail_be(3i64, vr.3)
+            end
+            if vr.2 != n then
+                return fail_be(3i64, "ParameterStatus has trailing bytes")
+            end
+            ok_be(BackendDecoded.BeParameterStatus(nr.1, vr.1))
+        end
+        49u8 -> if n != 0u64 then fail_be(3i64, "ParseComplete has trailing bytes") else ok_be(BackendDecoded.BeParseComplete) end
+        115u8 -> if n != 0u64 then fail_be(3i64, "PortalSuspended has trailing bytes") else ok_be(BackendDecoded.BePortalSuspended) end
+        90u8 ->
+            if n != 1u64 then
+                return fail_be(3i64, "ReadyForQuery length != 1")
+            end
+            let st: UInt8 = payload.at(0u64).unwrap_or(0u8)
+            if !is_valid_tx_status(st) then
+                return fail_be(3i64, "invalid ReadyForQuery status")
+            end
+            ok_be(BackendDecoded.BeReadyForQuery(st))
+        end
+        84u8 -> decode_row_description(payload)
+        _ -> fail_be(4i64, join_str2_512("unknown backend tag ", fmt_i64(tag as Int64)))
+    end
+end
+
+# ---------------------------------------------------------------------------
+# Boundary, Framing, Round-Trip, and Property Tests (P7)
+# ---------------------------------------------------------------------------
+
+export pure fn test_frame_caps() -> Bool
+    let d_def: IntOutcome = resolve_max_frame_size(0i64, 4i64)
+    let d_min_ok: IntOutcome = resolve_max_frame_size(4i64, 4i64)
+    let d_min_bad: IntOutcome = resolve_max_frame_size(3i64, 4i64)
+    let d_neg_bad: IntOutcome = resolve_max_frame_size(-1i64, 4i64)
+    let d_clamp: IntOutcome = resolve_max_frame_size(2147483648i64, 4i64)
+
+    let h_cap: Bytes<5, 5> = u8_bytes(81u8).concat(be_i32(67108864i32))
+    let h_cap1: Bytes<5, 5> = u8_bytes(81u8).concat(be_i32(67108865i32))
+    let h_min_ok: Bytes<5, 5> = u8_bytes(83u8).concat(be_i32(4i32))
+    let h_min_bad: Bytes<5, 5> = u8_bytes(83u8).concat(be_i32(3i32))
+    let h_neg_bad: Bytes<5, 5> = u8_bytes(83u8).concat(be_i32(-1i32))
+
+    let v_cap: FrameHeaderInfo = validate_tagged_frame_header(h_cap, 67108864i64)
+    let v_cap1: FrameHeaderInfo = validate_tagged_frame_header(h_cap1, 67108864i64)
+    let v_min_ok: FrameHeaderInfo = validate_tagged_frame_header(h_min_ok, 67108864i64)
+    let v_min_bad: FrameHeaderInfo = validate_tagged_frame_header(h_min_bad, 67108864i64)
+    let v_neg_bad: FrameHeaderInfo = validate_tagged_frame_header(h_neg_bad, 67108864i64)
+
+    let s_cap: FrameHeaderInfo = validate_startup_frame_header(be_i32(67108864i32), 67108864i64)
+    let s_cap1: FrameHeaderInfo = validate_startup_frame_header(be_i32(67108865i32), 67108864i64)
+    let s_min_ok: FrameHeaderInfo = validate_startup_frame_header(be_i32(8i32), 67108864i64)
+    let s_min_bad: FrameHeaderInfo = validate_startup_frame_header(be_i32(7i32), 67108864i64)
+
+    let w_cap: BytesOutcome = build_tagged_frame_header(81u8, 2147483643i64, 0i64)
+    let w_cap1: BytesOutcome = build_tagged_frame_header(81u8, 2147483644i64, 0i64)
+    let c_cap: Outcome = check_frame_len_limit(67108864i64, 67108864i64)
+    let c_cap1: Outcome = check_frame_len_limit(67108865i64, 67108864i64)
+    let i16_cap: Outcome = validate_int16_count(32767i64, "Bind")
+    let i16_cap1: Outcome = validate_int16_count(32768i64, "Bind")
+
+    let ok0: Bool = d_def.ok && d_def.val == 67108864i64 && d_min_ok.ok && d_min_ok.val == 4i64
+    let ok1: Bool = !d_min_bad.ok && d_min_bad.err_code == 2i64 && !d_neg_bad.ok && d_neg_bad.err_code == 2i64
+    let ok2: Bool = d_clamp.ok && d_clamp.val == 2147483647i64 && v_cap.ok && v_cap.payload_len == 67108860i64
+    let ok3: Bool = !v_cap1.ok && v_cap1.err_code == 1i64 && v_min_ok.ok && v_min_ok.payload_len == 0i64
+    let ok4: Bool = !v_min_bad.ok && v_min_bad.err_code == 2i64 && !v_neg_bad.ok && v_neg_bad.err_code == 2i64
+    let ok5: Bool = s_cap.ok && s_cap.payload_len == 67108860i64 && !s_cap1.ok && s_cap1.err_code == 1i64
+    let ok6: Bool = s_min_ok.ok && s_min_ok.payload_len == 4i64 && !s_min_bad.ok && s_min_bad.err_code == 2i64
+    let ok7: Bool = w_cap.ok && !w_cap1.ok && w_cap1.err_code == 1i64 && c_cap.ok && !c_cap1.ok && c_cap1.err_code == 1i64
+    let ok8: Bool = i16_cap.ok && !i16_cap1.ok && i16_cap1.err_code == 3i64
+    ok0 && ok1 && ok2 && ok3 && ok4 && ok5 && ok6 && ok7 && ok8
+end
+
+export pure fn test_wire_roundtrips() -> Bool
+    let su_enc: BytesOutcome = encode_startup_message(0i32, [KVParam { key: "user", val: "alice" }, KVParam { key: "database", val: "café" }])
+    let su_fr: FrameSliceOut = decode_startup_frame(su_enc.data, 0i64)
+    let su_dec: StartupDecodeOut = decode_startup(su_fr.payload)
+
+    let q_enc: BytesOutcome = encode_query("SELECT '日本語'")
+    let q_fr: FrameSliceOut = decode_tagged_frame(q_enc.data, 0i64)
+    let q_dec: FrontendDecodeOut = decode_frontend_auth(q_fr.tag, q_fr.payload, 0i32)
+
+    let q_nul: BytesOutcome = encode_query("SELECT\x001")
+    let bad_utf8: FrontendDecodeOut = decode_frontend_auth(81u8, b"\xff\x00", 0i32)
+
+    let b_enc: BytesOutcome = encode_bind("p1", "s1", [0i16, 1i16], [None, Some(b""), Some(b"\x00\xff")], [1i16])
+    let b_fr: FrameSliceOut = decode_tagged_frame(b_enc.data, 0i64)
+    let b_dec: FrontendDecodeOut = decode_frontend_auth(b_fr.tag, b_fr.payload, 0i32)
+
+    let dr_enc: BytesOutcome = encode_data_row([None, Some(b""), Some(b"ok")])
+    let dr_fr: FrameSliceOut = decode_tagged_frame(dr_enc.data, 0i64)
+    let dr_dec: BackendDecodeOut = decode_backend(dr_fr.tag, dr_fr.payload)
+
+    let d_in: DiagMsg = DiagMsg {
+        severity: "ERROR", severity_unlocalized: "", code: "42P01", message: "missing table",
+        detail: "", hint: "", position: 12i32, internal_position: 0i32, internal_query: "",
+        where_ctx: "", schema_name: "", table_name: "kv", column_name: "", data_type_name: "",
+        constraint_name: "", file_name: "parse.c", line: 42i32, routine: "check",
+        extra: [DiagExtra { code: 90u8, val: "z" }]
+    }
+    let d_fmt: StrOutcome = format_diagnostic(d_in)
+    let d_enc: BytesOutcome = encode_diagnostic_frame(69u8, d_in)
+    let d_fr: FrameSliceOut = decode_tagged_frame(d_enc.data, 0i64)
+    let d_dec: BackendDecodeOut = decode_backend(d_fr.tag, d_fr.payload)
+
+    let ssl_ok: SSLRespOut = decode_ssl_response(encode_ssl_response(true))
+    let ssl_no: SSLRespOut = decode_ssl_response(encode_ssl_response(false))
+    let ssl_bad: SSLRespOut = decode_ssl_response(90u8)
+
+    let ok0: Bool = su_enc.ok && su_fr.ok && su_dec.ok && q_enc.ok && q_fr.ok && q_dec.ok
+    let ok1: Bool = !q_nul.ok && q_nul.err_code == 3i64 && !bad_utf8.ok && bad_utf8.err_code == 3i64
+    let ok2: Bool = b_enc.ok && b_fr.ok && b_dec.ok && dr_enc.ok && dr_fr.ok && dr_dec.ok
+    let ok3: Bool = d_fmt.ok && d_fmt.val.eq("ERROR: missing table (SQLSTATE 42P01)") && d_enc.ok && d_fr.ok && d_dec.ok
+    let ok4: Bool = ssl_ok.ok && ssl_ok.supported && ssl_no.ok && !ssl_no.supported && !ssl_bad.ok && ssl_bad.err_code == 3i64
+    let ok5: Bool = classify_startup_code(80877103i32).eq("SSLRequest") && classify_frontend_tag(81u8).eq("Query") && classify_backend_tag(90u8).eq("ReadyForQuery") && classify_auth_type(10i32).eq("AuthenticationSASL")
+    ok0 && ok1 && ok2 && ok3 && ok4 && ok5
+end
+
+export pure fn prop_i32_wire_roundtrip(v: Int64) -> Bool
+    if v < -2147483648i64 || v > 2147483647i64 then
+        return false
+    end
+    let v32: Int32 = v as Int32
+    let enc: Bytes<4, 4> = be_i32(v32)
+    let dec: (Bool, Int32, UInt64) = read_i32_at(enc, 0u64)
+    dec.0 && dec.1 == v32 && dec.2 == 4u64
+end
+
+export pure fn prop_frame_limit_bounds(sz: Int64) -> Bool
+    let r: IntOutcome = resolve_max_frame_size(sz, 4i64)
+    if sz == 0i64 then
+        r.ok && r.val == 67108864i64
+    else
+        if sz < 4i64 then
+            !r.ok && r.err_code == 2i64
+        else
+            if sz > 2147483647i64 then
+                r.ok && r.val == 2147483647i64
+            else
+                r.ok && r.val == sz
+            end
+        end
+    end
+end
