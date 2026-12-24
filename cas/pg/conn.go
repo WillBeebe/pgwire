@@ -8,12 +8,12 @@ import (
 	"io"
 	"net"
 	"os"
-	"strings"
 	"sync"
 	"time"
 
 	"github.com/WillBeebe/pgwire/auth"
 	"github.com/WillBeebe/pgwire/cas"
+	"github.com/WillBeebe/pgwire/cas/internal/faricas"
 	"github.com/WillBeebe/pgwire/oids"
 	"github.com/WillBeebe/pgwire/wire"
 )
@@ -93,21 +93,26 @@ type connPool struct {
 }
 
 func newConnPool(cfg Config) (*connPool, error) {
-	if cfg.Addr == "" && cfg.DialContext == nil {
-		return nil, errors.New("pg: Addr or DialContext must be configured")
+	v, err := faricas.TryPgValidatePoolConfig(
+		cfg.Addr != "",
+		cfg.DialContext != nil,
+		int64(cfg.MaxConns),
+		int64(cfg.MaxFrameSize),
+		int64(wire.DefaultMaxFrameSize),
+		string(cfg.SSLMode),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %q", auth.ErrInvalidSSLMode, cfg.SSLMode)
 	}
-	if cfg.MaxConns <= 0 {
-		cfg.MaxConns = defaultMaxConns
+	if !v.Ok {
+		if v.ErrCode == 3 {
+			return nil, fmt.Errorf("%w: %q", auth.ErrInvalidSSLMode, cfg.SSLMode)
+		}
+		return nil, errors.New(v.ErrMsg)
 	}
-	if cfg.MaxFrameSize < 0 {
-		return nil, fmt.Errorf("pg: invalid MaxFrameSize %d", cfg.MaxFrameSize)
-	}
-	if cfg.MaxFrameSize == 0 {
-		cfg.MaxFrameSize = wire.DefaultMaxFrameSize
-	}
-	if cfg.SSLMode == "" {
-		cfg.SSLMode = auth.SSLPrefer
-	}
+	cfg.MaxConns = int(v.MaxConns)
+	cfg.MaxFrameSize = int(v.MaxFrameSize)
+	cfg.SSLMode = auth.SSLMode(v.SslMode)
 	if cfg.StartupParams != nil {
 		cp := make(map[string]string, len(cfg.StartupParams))
 		for k, v := range cfg.StartupParams {
@@ -477,13 +482,14 @@ func (p *connPool) handshake(ctx context.Context, c *pgConn) (retErr error) {
 			return m
 
 		case *wire.ReadyForQuery:
-			if !authOK {
+			switch faricas.PgCheckHandshakeReady(authOK, m.TxStatus) {
+			case 1:
 				return errors.New("pg: server sent ReadyForQuery before AuthenticationOk")
-			}
-			if m.TxStatus != wire.TxIdle {
+			case 2:
 				return fmt.Errorf("pg: unexpected initial transaction status %q", m.TxStatus)
+			default:
+				return nil
 			}
-			return nil
 
 		default:
 			return fmt.Errorf("pg: unexpected startup message %T", msg)
@@ -651,10 +657,8 @@ func isFatalPGError(e *wire.PGError) bool {
 	if e == nil {
 		return false
 	}
-	return strings.EqualFold(e.Severity, "FATAL") ||
-		strings.EqualFold(e.SeverityUnlocalized, "FATAL") ||
-		strings.EqualFold(e.Severity, "PANIC") ||
-		strings.EqualFold(e.SeverityUnlocalized, "PANIC")
+	fatal, err := faricas.TryPgIsFatalSeverity([]byte(e.Severity), []byte(e.SeverityUnlocalized))
+	return err == nil && fatal
 }
 
 func supportsMechanism(mechs []string, target string) bool {

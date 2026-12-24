@@ -665,3 +665,80 @@ func TestMultiClientConcurrentStressOverUnix(t *testing.T) {
 		t.Fatalf("final Version = %d, want %d", final.Version, wantVer)
 	}
 }
+
+func TestOversizedPayloadsAndLargeMaxFrameSize(t *testing.T) {
+	t.Run("default_64MiB_rejects_oversized_request_and_response_without_silent_zero_frame", func(t *testing.T) {
+		m := mem.New()
+		defer func() { _ = m.Close() }()
+		_, client := startTestServerClient(t, "tcp", "127.0.0.1:0", m)
+		ctx := context.Background()
+
+		over64 := make([]byte, (64<<20)+1)
+		if _, err := client.CompareAndSwap(ctx, cas.CASRequest{Key: "k", Value: over64}); !errors.Is(err, rpc.ErrMalformedFrame) {
+			t.Fatalf("CompareAndSwap(>64MiB) err = %v, want ErrMalformedFrame", err)
+		}
+		// Pre-send rejection must not write a 0-byte frame or corrupt store/connection.
+		if _, err := m.Get(ctx, "k"); !errors.Is(err, cas.ErrNotFound) {
+			t.Fatalf("store Get(k) after rejected CAS = %v, want ErrNotFound", err)
+		}
+		if err := client.Ping(ctx); err != nil {
+			t.Fatalf("Ping after rejected CAS err = %v", err)
+		}
+
+		// Store a >64 MiB entry directly; server Get/BatchGet must return ErrMalformedFrame (not statusOK with 0B payload).
+		if _, err := m.CompareAndSwap(ctx, cas.CASRequest{Key: "huge", Value: over64}); err != nil {
+			t.Fatalf("seed huge entry err = %v", err)
+		}
+		if _, err := client.Get(ctx, "huge"); !errors.Is(err, rpc.ErrMalformedFrame) {
+			t.Fatalf("Get(huge >64MiB) err = %v, want ErrMalformedFrame", err)
+		}
+		if _, err := client.BatchGet(ctx, []string{"huge"}); !errors.Is(err, rpc.ErrMalformedFrame) {
+			t.Fatalf("BatchGet(huge >64MiB) err = %v, want ErrMalformedFrame", err)
+		}
+		if err := client.Ping(ctx); err != nil {
+			t.Fatalf("Ping after oversized response err = %v", err)
+		}
+	})
+
+	t.Run("configured_max_frame_size_above_64MiB_roundtrips", func(t *testing.T) {
+		m := mem.New()
+		defer func() { _ = m.Close() }()
+
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv := rpc.NewServer(m, rpc.WithMaxFrameSize(70<<20))
+		serveErrCh := make(chan error, 1)
+		go func() { serveErrCh <- srv.Serve(ln) }()
+		client, err := rpc.Dial("tcp", ln.Addr().String(), rpc.WithClientMaxFrameSize(70<<20))
+		if err != nil {
+			_ = srv.Close()
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			_ = client.Close()
+			_ = srv.Close()
+			<-serveErrCh
+		})
+
+		val65 := make([]byte, 65<<20)
+		val65[0] = 0x5A
+		val65[len(val65)-1] = 0xA5
+		ctx := context.Background()
+		ent, err := client.CompareAndSwap(ctx, cas.CASRequest{Key: "big65", Value: val65})
+		if err != nil {
+			t.Fatalf("CompareAndSwap(65MiB) err = %v", err)
+		}
+		if len(ent.Value) != len(val65) || ent.Value[0] != 0x5A || ent.Value[len(ent.Value)-1] != 0xA5 {
+			t.Fatalf("CompareAndSwap(65MiB) returned corrupted value len=%d", len(ent.Value))
+		}
+		got, err := client.Get(ctx, "big65")
+		if err != nil {
+			t.Fatalf("Get(65MiB) err = %v", err)
+		}
+		if len(got.Value) != len(val65) || got.Value[0] != 0x5A || got.Value[len(got.Value)-1] != 0xA5 {
+			t.Fatalf("Get(65MiB) returned corrupted value len=%d", len(got.Value))
+		}
+	})
+}

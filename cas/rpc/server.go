@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/WillBeebe/pgwire/cas"
+	"github.com/WillBeebe/pgwire/cas/internal/faricas"
 )
 
 // ServerOption configures a Server.
@@ -297,14 +298,8 @@ func (sc *serverConn) serve() {
 func (sc *serverConn) newRequestContext(deadlineNs int64) (context.Context, context.CancelFunc) {
 	base := sc.server.baseCtx
 	var cancelTimeout context.CancelFunc
-	if deadlineNs > 0 {
-		d := time.Duration(deadlineNs)
-		if sc.server.handlerTimeout > 0 && sc.server.handlerTimeout < d {
-			d = sc.server.handlerTimeout
-		}
-		base, cancelTimeout = context.WithTimeout(base, d)
-	} else if sc.server.handlerTimeout > 0 {
-		base, cancelTimeout = context.WithTimeout(base, sc.server.handlerTimeout)
+	if eff := faricas.RpcEffectiveTimeoutNs(deadlineNs, int64(sc.server.handlerTimeout)); eff > 0 {
+		base, cancelTimeout = context.WithTimeout(base, time.Duration(eff))
 	}
 	reqCtx, cancel := context.WithCancel(base)
 	return reqCtx, func() {
@@ -361,7 +356,11 @@ func (sc *serverConn) dispatch(ctx context.Context, op uint8, payload []byte) (u
 		if err != nil {
 			return encodeErrorStatus(err)
 		}
-		return statusOK, encodeEntry(ent)
+		respPayload, err := encodeEntry(ent, sc.server.maxFrameSize)
+		if err != nil {
+			return encodeErrorStatus(err)
+		}
+		return statusOK, respPayload
 
 	case opBatchGet:
 		keys, err := decodeBatchGetRequest(payload)
@@ -372,7 +371,11 @@ func (sc *serverConn) dispatch(ctx context.Context, op uint8, payload []byte) (u
 		if err != nil {
 			return encodeErrorStatus(err)
 		}
-		return statusOK, encodeBatchGetResponse(entries)
+		respPayload, err := encodeBatchGetResponse(entries, sc.server.maxFrameSize)
+		if err != nil {
+			return encodeErrorStatus(err)
+		}
+		return statusOK, respPayload
 
 	case opCompareAndSwap:
 		req, err := decodeCASRequest(payload)
@@ -383,7 +386,11 @@ func (sc *serverConn) dispatch(ctx context.Context, op uint8, payload []byte) (u
 		if err != nil {
 			return encodeErrorStatus(err)
 		}
-		return statusOK, encodeEntry(ent)
+		respPayload, err := encodeEntry(ent, sc.server.maxFrameSize)
+		if err != nil {
+			return encodeErrorStatus(err)
+		}
+		return statusOK, respPayload
 
 	case opFenceLease:
 		req, err := decodeFenceRequest(payload)
@@ -394,7 +401,11 @@ func (sc *serverConn) dispatch(ctx context.Context, op uint8, payload []byte) (u
 		if err != nil {
 			return encodeErrorStatus(err)
 		}
-		return statusOK, encodeLease(lease)
+		respPayload, err := encodeLease(lease, sc.server.maxFrameSize)
+		if err != nil {
+			return encodeErrorStatus(err)
+		}
+		return statusOK, respPayload
 
 	default:
 		return encodeErrorStatus(fmt.Errorf("%w: unknown op %d", ErrMalformedFrame, op))

@@ -2,9 +2,9 @@ package cas
 
 import (
 	"context"
-	"strings"
 	"time"
-	"unicode/utf8"
+
+	"github.com/WillBeebe/pgwire/cas/internal/faricas"
 )
 
 // Store defines the 4-operation atomic compare-and-swap storage contract.
@@ -115,7 +115,8 @@ func CloneBytes(b []byte) []byte {
 
 // ValidateKey checks that key is non-empty, valid UTF-8, and free of NUL bytes.
 func ValidateKey(key string) error {
-	if key == "" || strings.IndexByte(key, 0) >= 0 || !utf8.ValidString(key) {
+	ok, err := faricas.TryValidateKeyBytes([]byte(key))
+	if err != nil || !ok {
 		return ErrInvalidKey
 	}
 	return nil
@@ -123,11 +124,16 @@ func ValidateKey(key string) error {
 
 // ValidateFenceRequest validates req fields before executing FenceLease.
 func ValidateFenceRequest(req FenceRequest) error {
-	if err := ValidateKey(req.Key); err != nil {
-		return err
+	code, err := faricas.TryValidateFenceRequest([]byte(req.Key), []byte(req.Owner), int64(req.TTL))
+	if err != nil {
+		return ErrInvalidKey
 	}
-	if req.Owner == "" || req.TTL <= 0 {
+	switch code {
+	case 0:
+		return nil
+	case 4:
+		return ErrInvalidKey
+	default:
 		return ErrInvalidLease
 	}
-	return nil
 }
