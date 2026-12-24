@@ -17,7 +17,9 @@ const rootModulePath = "github.com/WillBeebe/pgwire"
 var expectedPackages = []string{
 	"github.com/WillBeebe/pgwire",
 	"github.com/WillBeebe/pgwire/auth",
+	"github.com/WillBeebe/pgwire/auth/internal/fariauth",
 	"github.com/WillBeebe/pgwire/cas",
+	"github.com/WillBeebe/pgwire/cas/internal/faricas",
 	"github.com/WillBeebe/pgwire/cas/mem",
 	"github.com/WillBeebe/pgwire/cas/pg",
 	"github.com/WillBeebe/pgwire/cas/rpc",
@@ -25,7 +27,9 @@ var expectedPackages = []string{
 	"github.com/WillBeebe/pgwire/cmd/casd",
 	"github.com/WillBeebe/pgwire/driver",
 	"github.com/WillBeebe/pgwire/oids",
+	"github.com/WillBeebe/pgwire/oids/internal/farioids",
 	"github.com/WillBeebe/pgwire/wire",
+	"github.com/WillBeebe/pgwire/wire/internal/fariwire",
 }
 
 func runGoCommand(args ...string) (string, error) {
