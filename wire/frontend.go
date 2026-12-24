@@ -23,6 +23,9 @@ func (m *StartupMessage) AppendEncode(dst []byte) ([]byte, error) {
 	if m == nil {
 		return nil, fmt.Errorf("%w: nil StartupMessage", ErrMalformedMessage)
 	}
+	if err := checkMaxCount(len(m.Parameters), fariwire.MaxStartupParams(), "too many startup parameters"); err != nil {
+		return nil, err
+	}
 	params := make([]fariwire.KVParam, 0, len(m.Parameters))
 	for k, v := range m.Parameters {
 		params = append(params, fariwire.KVParam{Key: k, Val: v})

@@ -8,6 +8,7 @@ import (
 	"math"
 	"net"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -1749,4 +1750,246 @@ func TestFariWireDirectVerification(t *testing.T) {
 	if ok, err := fariwire.TryTestWireRoundtrips(); err != nil || !ok {
 		t.Fatalf("fariwire.TryTestWireRoundtrips() = (%v, %v), want (true, nil)", ok, err)
 	}
+}
+
+func TestLargeCStringAndSharedPrefixRoundTrips(t *testing.T) {
+	const fourMiB = 4 << 20 // 4194304 (exact former F5-BOUND off-by-one boundary)
+
+	t.Run("query_4mib_and_larger", func(t *testing.T) {
+		for _, sz := range []int{4000000, fourMiB, fourMiB + 1, 5 << 20} {
+			q := &Query{Query: strings.Repeat("a", sz)}
+			raw, err := q.Encode()
+			if err != nil {
+				t.Fatalf("Query(len=%d).Encode(): %v", sz, err)
+			}
+			tag, payload, err := ReadFrame(bytes.NewReader(raw), 0)
+			if err != nil {
+				t.Fatalf("ReadFrame(len=%d): %v", sz, err)
+			}
+			got, err := DecodeFrontend(tag, payload)
+			if err != nil {
+				t.Fatalf("DecodeFrontend(len=%d): %v", sz, err)
+			}
+			gotQ, ok := got.(*Query)
+			if !ok || len(gotQ.Query) != sz || gotQ.Query != q.Query {
+				t.Fatalf("Query(len=%d) round-trip mismatch (got type=%T len=%d)", sz, got, len(gotQ.Query))
+			}
+		}
+	})
+
+	t.Run("unterminated_4mib_cstring_no_trap", func(t *testing.T) {
+		for _, sz := range []int{4000000, fourMiB, fourMiB + 1} {
+			payload := bytes.Repeat([]byte{'a'}, sz)
+			_, err := DecodeFrontend(TagQuery, payload)
+			if !errors.Is(err, ErrMalformedMessage) {
+				t.Fatalf("DecodeFrontend(unterminated len=%d) err = %v, want ErrMalformedMessage", sz, err)
+			}
+			if strings.Contains(err.Error(), "F5-BOUND") || strings.Contains(err.Error(), "MaxIters") {
+				t.Fatalf("DecodeFrontend(unterminated len=%d) hit Fari loop trap: %v", sz, err)
+			}
+		}
+	})
+
+	t.Run("other_messages_4mib_cstrings", func(t *testing.T) {
+		big := strings.Repeat("x", fourMiB)
+
+		feCases := []FrontendMessage{
+			&Parse{Name: "p", Query: big},
+			&Bind{DestinationPortal: big, PreparedStatement: "s"},
+		}
+		for _, m := range feCases {
+			raw, err := EncodeFrontend(m)
+			if err != nil {
+				t.Fatalf("EncodeFrontend(%T): %v", m, err)
+			}
+			tag, payload, rest, err := DecodeFrame(raw, 0)
+			if err != nil || len(rest) != 0 {
+				t.Fatalf("DecodeFrame(%T): err=%v rest=%d", m, err, len(rest))
+			}
+			got, err := DecodeFrontend(tag, payload)
+			if err != nil {
+				t.Fatalf("DecodeFrontend(%T): %v", m, err)
+			}
+			if !reflect.DeepEqual(got, m) {
+				t.Fatalf("4MiB round-trip mismatch for %T", m)
+			}
+		}
+
+		beCases := []BackendMessage{
+			&CommandComplete{CommandTag: big},
+			&PGError{Severity: "ERROR", Code: "XX000", Message: big},
+			&NoticeResponse{Severity: "NOTICE", Message: big},
+			&RowDescription{Fields: []FieldDescription{{Name: big, TypeOID: 25, Format: FormatText}}},
+			&ParameterStatus{Name: "p", Value: big},
+			&NotificationResponse{PID: 7, Channel: "ch", Payload: big},
+			&AuthenticationSASL{Mechanisms: []string{big}},
+		}
+		for _, m := range beCases {
+			raw, err := EncodeBackend(m)
+			if err != nil {
+				t.Fatalf("EncodeBackend(%T): %v", m, err)
+			}
+			tag, payload, rest, err := DecodeFrame(raw, 0)
+			if err != nil || len(rest) != 0 {
+				t.Fatalf("DecodeFrame(%T): err=%v rest=%d", m, err, len(rest))
+			}
+			got, err := DecodeBackend(tag, payload)
+			if err != nil {
+				t.Fatalf("DecodeBackend(%T): %v", m, err)
+			}
+			if !reflect.DeepEqual(got, m) {
+				t.Fatalf("4MiB round-trip mismatch for %T", m)
+			}
+		}
+	})
+
+	t.Run("startup_keys_with_4mib_shared_prefix", func(t *testing.T) {
+		prefix := strings.Repeat("k", fourMiB)
+		kA := prefix + "a"
+		kB := prefix + "b"
+		msg := &StartupMessage{
+			ProtocolVersion: ProtocolVersion3,
+			Parameters: map[string]string{
+				kB: "vb",
+				kA: "va",
+			},
+		}
+		raw, err := msg.Encode()
+		if err != nil {
+			t.Fatalf("StartupMessage(4MiB shared prefix).Encode(): %v", err)
+		}
+		payload, rest, err := DecodeStartupFrame(raw, 0)
+		if err != nil || len(rest) != 0 {
+			t.Fatalf("DecodeStartupFrame: err=%v rest=%d", err, len(rest))
+		}
+		// Verify deterministic lexicographic sort placed kA before kB on the wire.
+		idxA := bytes.Index(payload, []byte("a\x00va\x00"))
+		idxB := bytes.Index(payload, []byte("b\x00vb\x00"))
+		if idxA < 0 || idxB < 0 || idxA >= idxB {
+			t.Fatalf("expected kA sorted before kB on wire (idxA=%d, idxB=%d)", idxA, idxB)
+		}
+		got, err := DecodeStartup(payload)
+		if err != nil {
+			t.Fatalf("DecodeStartup(4MiB shared prefix): %v", err)
+		}
+		gotSU, ok := got.(*StartupMessage)
+		if !ok || gotSU.Parameters[kA] != "va" || gotSU.Parameters[kB] != "vb" || len(gotSU.Parameters) != 2 {
+			t.Fatalf("DecodeStartup mismatch: got %T len=%d", got, len(gotSU.Parameters))
+		}
+	})
+}
+
+func TestStartupAndSASLCountCapsAndTrapMapping(t *testing.T) {
+	t.Run("startup_params_cap_65536_vs_65537", func(t *testing.T) {
+		const maxParams = 65536
+		params := make(map[string]string, maxParams+1)
+		for i := range maxParams {
+			params["k"+strconv.Itoa(i)] = "v"
+		}
+		raw, err := (&StartupMessage{ProtocolVersion: ProtocolVersion3, Parameters: params}).Encode()
+		if err != nil {
+			t.Fatalf("StartupMessage(%d params).Encode() failed: %v", maxParams, err)
+		}
+		payload, rest, err := DecodeStartupFrame(raw, 0)
+		if err != nil || len(rest) != 0 {
+			t.Fatalf("DecodeStartupFrame(%d params): err=%v rest=%d", maxParams, err, len(rest))
+		}
+		got, err := DecodeStartup(payload)
+		if err != nil {
+			t.Fatalf("DecodeStartup(%d params) failed: %v", maxParams, err)
+		}
+		if len(got.(*StartupMessage).Parameters) != maxParams {
+			t.Fatalf("decoded startup param count = %d, want %d", len(got.(*StartupMessage).Parameters), maxParams)
+		}
+
+		// Cap + 1 on encode must return ErrMalformedMessage (not ErrFrameTooLarge).
+		params["k_overflow"] = "v"
+		_, err = (&StartupMessage{ProtocolVersion: ProtocolVersion3, Parameters: params}).Encode()
+		if !errors.Is(err, ErrMalformedMessage) || errors.Is(err, ErrFrameTooLarge) {
+			t.Fatalf("StartupMessage(%d params).Encode() err = %v, want ErrMalformedMessage", maxParams+1, err)
+		}
+
+		// Cap + 1 on decode must also return ErrMalformedMessage.
+		var overPayload bytes.Buffer
+		overPayload.Write([]byte{0, 3, 0, 0})
+		for i := range maxParams + 1 {
+			overPayload.WriteString("k")
+			overPayload.WriteString(strconv.Itoa(i))
+			overPayload.WriteString("\x00v\x00")
+		}
+		overPayload.WriteByte(0)
+		_, err = DecodeStartup(overPayload.Bytes())
+		if !errors.Is(err, ErrMalformedMessage) || errors.Is(err, ErrFrameTooLarge) {
+			t.Fatalf("DecodeStartup(%d params) err = %v, want ErrMalformedMessage", maxParams+1, err)
+		}
+	})
+
+	t.Run("sasl_mechanisms_cap_16384_vs_16385", func(t *testing.T) {
+		const maxMechs = 16384
+		mechs := make([]string, maxMechs)
+		for i := range maxMechs {
+			mechs[i] = "M" + strconv.Itoa(i)
+		}
+		raw, err := (&AuthenticationSASL{Mechanisms: mechs}).Encode()
+		if err != nil {
+			t.Fatalf("AuthenticationSASL(%d mechs).Encode() failed: %v", maxMechs, err)
+		}
+		tag, payload, rest, err := DecodeFrame(raw, 0)
+		if err != nil || len(rest) != 0 {
+			t.Fatalf("DecodeFrame(%d mechs): err=%v rest=%d", maxMechs, err, len(rest))
+		}
+		got, err := DecodeBackend(tag, payload)
+		if err != nil {
+			t.Fatalf("DecodeBackend(%d mechs) failed: %v", maxMechs, err)
+		}
+		if len(got.(*AuthenticationSASL).Mechanisms) != maxMechs {
+			t.Fatalf("decoded SASL mechanism count = %d, want %d", len(got.(*AuthenticationSASL).Mechanisms), maxMechs)
+		}
+
+		// Cap + 1 on encode must return ErrMalformedMessage (not ErrFrameTooLarge).
+		overMechs := append(mechs, "M_OVER")
+		_, err = (&AuthenticationSASL{Mechanisms: overMechs}).Encode()
+		if !errors.Is(err, ErrMalformedMessage) || errors.Is(err, ErrFrameTooLarge) {
+			t.Fatalf("AuthenticationSASL(%d mechs).Encode() err = %v, want ErrMalformedMessage", maxMechs+1, err)
+		}
+
+		// Cap + 1 on decode must also return ErrMalformedMessage.
+		var overPayload bytes.Buffer
+		overPayload.Write([]byte{0, 0, 0, 10})
+		for i := range maxMechs + 1 {
+			overPayload.WriteString("M")
+			overPayload.WriteString(strconv.Itoa(i))
+			overPayload.WriteByte(0)
+		}
+		overPayload.WriteByte(0)
+		_, err = DecodeBackend(TagAuthentication, overPayload.Bytes())
+		if !errors.Is(err, ErrMalformedMessage) || errors.Is(err, ErrFrameTooLarge) {
+			t.Fatalf("DecodeBackend(SASL %d mechs) err = %v, want ErrMalformedMessage", maxMechs+1, err)
+		}
+	})
+
+	t.Run("wrap_fari_trap_error_classification", func(t *testing.T) {
+		cases := []struct {
+			msg  string
+			want error
+		}{
+			{msg: "F5-BOUND: invalid UTF-8 string", want: ErrMalformedMessage},
+			{msg: "F5-BOUND: seq length 65537 exceeds max 65536", want: ErrMalformedMessage},
+			{msg: "F5-BOUND: seq length 16385 exceeds max 16384", want: ErrMalformedMessage},
+			{msg: "F5-BOUND: call depth 33 exceeds MaxCallDepth 32", want: ErrMalformedMessage},
+			{msg: "F5-BOUND: bytes length 2 below min 4", want: ErrMalformedMessage},
+			{msg: "F5-BOUND: repeat loop exceeded MaxIters without break", want: ErrMalformedMessage},
+			{msg: "F5-BOUND: bytes length 536870913 exceeds max 536870912", want: ErrFrameTooLarge},
+			{msg: "F5-BOUND: utf8 length 536870913 exceeds max 536870912", want: ErrFrameTooLarge},
+			{msg: "F5-BOUND: bytes_concat capacity exceeded", want: ErrFrameTooLarge},
+			{msg: "F5-BOUND: string concat capacity exceeded", want: ErrFrameTooLarge},
+			{msg: "F5-BOUND: max_alloc_bytes exceeded", want: ErrFrameTooLarge},
+		}
+		for _, tc := range cases {
+			err := wrapFariTrap(errors.New(tc.msg))
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("wrapFariTrap(%q) = %v, want %v", tc.msg, err, tc.want)
+			}
+		}
+	})
 }

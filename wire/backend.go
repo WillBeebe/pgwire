@@ -179,6 +179,9 @@ func (m *AuthenticationSASL) AppendEncode(dst []byte) ([]byte, error) {
 	if m == nil {
 		return nil, fmt.Errorf("%w: nil AuthenticationSASL", ErrMalformedMessage)
 	}
+	if err := checkMaxCount(len(m.Mechanisms), fariwire.MaxSaslMechanisms(), "too many SASL mechanisms"); err != nil {
+		return nil, err
+	}
 	mechs := m.Mechanisms
 	if mechs == nil {
 		mechs = []string{}

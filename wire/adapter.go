@@ -36,10 +36,13 @@ func wrapFariTrap(err error) error {
 		return nil
 	}
 	msg := err.Error()
-	if strings.Contains(msg, "invalid UTF-8") {
+	if strings.Contains(msg, "invalid UTF-8") || strings.Contains(msg, "seq length") {
 		return fmt.Errorf("%w: %s", ErrMalformedMessage, msg)
 	}
-	if strings.Contains(msg, "exceeds") || strings.Contains(msg, "alloc") || strings.Contains(msg, "length") {
+	if (strings.Contains(msg, "bytes length") && strings.Contains(msg, "exceeds")) ||
+		(strings.Contains(msg, "utf8 length") && strings.Contains(msg, "exceeds")) ||
+		strings.Contains(msg, "capacity exceeded") ||
+		strings.Contains(msg, "alloc") {
 		return fmt.Errorf("%w: %s", ErrFrameTooLarge, msg)
 	}
 	return fmt.Errorf("%w: %s", ErrMalformedMessage, msg)
@@ -57,6 +60,17 @@ func appendBytesOutcome(dst []byte, out fariwire.BytesOutcome, err error) ([]byt
 
 func checkInt16Count(n int, label string) error {
 	out, err := fariwire.TryValidateInt16Count(int64(n), label)
+	if err != nil {
+		return wrapFariTrap(err)
+	}
+	if !out.Ok {
+		return mapFariError(out.ErrCode, out.ErrMsg)
+	}
+	return nil
+}
+
+func checkMaxCount(n int, maxAllowed int64, errMsg string) error {
+	out, err := fariwire.TryValidateMaxCount(int64(n), maxAllowed, errMsg)
 	if err != nil {
 		return wrapFariTrap(err)
 	}
