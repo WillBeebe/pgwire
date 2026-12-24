@@ -903,3 +903,44 @@ func TestConcurrentSafety(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestByteaLargeTextAndTimestampYearEdges(t *testing.T) {
+	// 8 MiB bytea text encoding must succeed without silent truncation, and >8 MiB must return ErrOverflow.
+	in8M := make([]byte, 8388608)
+	in8M[0] = 0xab
+	in8M[len(in8M)-1] = 0xcd
+	enc8M, err := EncodeBytea(in8M, FormatText)
+	if err != nil {
+		t.Fatalf("EncodeBytea(8MiB, FormatText) err = %v", err)
+	}
+	if len(enc8M) != 2+2*len(in8M) {
+		t.Fatalf("EncodeBytea(8MiB, FormatText) len = %d, want %d", len(enc8M), 2+2*len(in8M))
+	}
+	if !bytes.HasPrefix(enc8M, []byte(`\xab`)) || !bytes.HasSuffix(enc8M, []byte(`cd`)) {
+		t.Fatalf("EncodeBytea(8MiB, FormatText) prefix/suffix mismatch")
+	}
+	dec8M, err := DecodeBytea(enc8M, FormatText)
+	if err != nil || !bytes.Equal(dec8M, in8M) {
+		t.Fatalf("DecodeBytea(8MiB, FormatText) err=%v equal=%v", err, bytes.Equal(dec8M, in8M))
+	}
+
+	if _, err := EncodeBytea(make([]byte, 8388609), FormatText); !errors.Is(err, ErrOverflow) {
+		t.Fatalf("EncodeBytea(8MiB+1, FormatText) err = %v, want ErrOverflow", err)
+	}
+
+	// Negative and 5+-digit years must format without unrecovered panic or digit truncation.
+	negTS := time.Date(-1, 1, 1, 0, 0, 0, 0, time.UTC)
+	if got, err := EncodeTimestamp(negTS, FormatText); err != nil || string(got) != "-0001-01-01 00:00:00" {
+		t.Fatalf("EncodeTimestamp(-1, FormatText) = (%q, %v), want (-0001-01-01 00:00:00, nil)", got, err)
+	}
+	if got, err := EncodeTimestamptz(negTS, FormatText); err != nil || string(got) != "-0001-01-01 00:00:00+00:00" {
+		t.Fatalf("EncodeTimestamptz(-1, FormatText) = (%q, %v), want (-0001-01-01 00:00:00+00:00, nil)", got, err)
+	}
+	fiveDigitTS := time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC)
+	if got, err := EncodeTimestamp(fiveDigitTS, FormatText); err != nil || string(got) != "10000-01-01 00:00:00" {
+		t.Fatalf("EncodeTimestamp(10000, FormatText) = (%q, %v), want (10000-01-01 00:00:00, nil)", got, err)
+	}
+	if got, err := EncodeTimestamptz(fiveDigitTS, FormatText); err != nil || string(got) != "10000-01-01 00:00:00+00:00" {
+		t.Fatalf("EncodeTimestamptz(10000, FormatText) = (%q, %v), want (10000-01-01 00:00:00+00:00, nil)", got, err)
+	}
+}

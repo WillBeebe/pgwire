@@ -90,6 +90,8 @@ func mapFariAuthErr(e fariauth.AuthErr, serverReason, ctx string) error {
 		return fmt.Errorf("%w: %s", ErrInvalidSSLResponse, ctx)
 	case "AuthMissingServerName":
 		return errors.New("auth: verify-full requires ServerName in tls.Config")
+	case "AuthInputTooLong":
+		return fmt.Errorf("%w: %s exceeds maximum length", ErrInvalidServerMessage, ctx)
 	default:
 		return fmt.Errorf("%w: %s", ErrInvalidServerMessage, e.Tag)
 	}
@@ -166,6 +168,9 @@ func NewSCRAMClient(username, password string, opts ...SCRAMOption) (*SCRAMClien
 	if err != nil {
 		return nil, err
 	}
+	if _, err := fariauth.TryValidateScramUser(escapedUser); err != nil {
+		return nil, fmt.Errorf("auth: escaped username exceeds maximum SCRAM length: %v", err)
+	}
 	preppedPass, err := SASLPrep(password)
 	if err != nil {
 		return nil, err
@@ -191,7 +196,7 @@ func NewSCRAMClient(username, password string, opts ...SCRAMOption) (*SCRAMClien
 
 // ClientFirst builds and returns the RFC 5802 client-first-message.
 func (c *SCRAMClient) ClientFirst() (string, error) {
-	if c == nil {
+	if c == nil || c.state != fariauth.SCRAMState_ScramInit() {
 		return "", ErrInvalidSCRAMState
 	}
 	out, err := fariauth.TryScramClientFirst(c.state, c.escapedUser, c.clientNonce)
@@ -209,7 +214,7 @@ func (c *SCRAMClient) ClientFirst() (string, error) {
 // Step processes the server-first-message, validates nonce/salt/iterations,
 // and produces the client-final-message containing the client proof.
 func (c *SCRAMClient) Step(serverFirst string) (string, error) {
-	if c == nil {
+	if c == nil || c.state != fariauth.SCRAMState_ScramFirstSent() {
 		return "", ErrInvalidSCRAMState
 	}
 	out, err := fariauth.TryScramParseServerFirst(
@@ -265,13 +270,22 @@ func (c *SCRAMClient) Step(serverFirst string) (string, error) {
 	c.password = "" // clear secret once keys are derived
 	c.state = out.NextState
 
-	return fariauth.ScramBuildClientFinal(out.ClientFinalWithoutProof, base64.StdEncoding.EncodeToString(clientProof)), nil
+	cfRes, err := fariauth.TryScramBuildClientFinal(out.ClientFinalWithoutProof, base64.StdEncoding.EncodeToString(clientProof))
+	if err != nil {
+		c.state = fariauth.SCRAMState_ScramFailed()
+		return "", fmt.Errorf("%w: %v", ErrInvalidServerMessage, err)
+	}
+	if !cfRes.Ok {
+		c.state = fariauth.SCRAMState_ScramFailed()
+		return "", mapFariAuthErr(cfRes.Err, "", "client-final")
+	}
+	return cfRes.Val, nil
 }
 
 // VerifyServerFinal validates the server-final-message using constant-time
 // comparison (crypto/subtle) against the expected ServerSignature.
 func (c *SCRAMClient) VerifyServerFinal(serverFinal string) error {
-	if c == nil {
+	if c == nil || c.state != fariauth.SCRAMState_ScramFinalSent() {
 		return ErrInvalidSCRAMState
 	}
 	out, err := fariauth.TryScramParseServerFinal(c.state, serverFinal)

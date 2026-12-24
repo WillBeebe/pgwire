@@ -1153,3 +1153,74 @@ func TestTLS_SSLRequest(t *testing.T) {
 		}
 	})
 }
+
+func TestSCRAMAndSASLPrepEdgeBounds(t *testing.T) {
+	t.Parallel()
+
+	// Zero-value SCRAMClient must return ErrInvalidSCRAMState across all lifecycle methods.
+	var zero SCRAMClient
+	if _, err := zero.ClientFirst(); !errors.Is(err, ErrInvalidSCRAMState) {
+		t.Fatalf("zero.ClientFirst() err = %v, want ErrInvalidSCRAMState", err)
+	}
+	if _, err := zero.Step("r=a,s=Yg==,i=4096"); !errors.Is(err, ErrInvalidSCRAMState) {
+		t.Fatalf("zero.Step() err = %v, want ErrInvalidSCRAMState", err)
+	}
+	if err := zero.VerifyServerFinal("v=AAAA"); !errors.Is(err, ErrInvalidSCRAMState) {
+		t.Fatalf("zero.VerifyServerFinal() err = %v, want ErrInvalidSCRAMState", err)
+	}
+
+	// Oversized invalid UTF-8 must still report ErrInvalidUTF8 rather than ErrProhibitedCharacter.
+	badLongUTF8 := strings.Repeat("\xff", 65537)
+	if _, err := SASLPrep(badLongUTF8); !errors.Is(err, ErrInvalidUTF8) {
+		t.Fatalf("SASLPrep(65537 invalid UTF-8) err = %v, want ErrInvalidUTF8", err)
+	}
+	if _, err := EscapeSASLName(badLongUTF8); !errors.Is(err, ErrInvalidUTF8) {
+		t.Fatalf("EscapeSASLName(65537 invalid UTF-8) err = %v, want ErrInvalidUTF8", err)
+	}
+
+	// EscapeSASLName expansion past 64 KiB must succeed without truncation.
+	esc, err := EscapeSASLName(strings.Repeat("=", 21846))
+	if err != nil {
+		t.Fatalf("EscapeSASLName(21846 '=') err = %v", err)
+	}
+	if len(esc) != 65538 || esc != strings.Repeat("=3D", 21846) {
+		t.Fatalf("EscapeSASLName(21846 '=') len = %d, want 65538 exact expansion", len(esc))
+	}
+
+	// Valid UTF-8 > 64 KiB in SASLPrep must succeed without truncation.
+	longValid := strings.Repeat("a", 70000)
+	prepped, err := SASLPrep(longValid)
+	if err != nil || prepped != longValid {
+		t.Fatalf("SASLPrep(70000 'a') len=%d err=%v", len(prepped), err)
+	}
+
+	// 4096-byte username + 4096-byte nonce must not silently truncate in ClientFirst.
+	u4k := strings.Repeat("a", 4096)
+	n4k := strings.Repeat("b", 4096)
+	c4k, err := NewSCRAMClient(u4k, "p", WithNonce(n4k))
+	if err != nil {
+		t.Fatalf("NewSCRAMClient(4096, 4096) err = %v", err)
+	}
+	cf4k, err := c4k.ClientFirst()
+	if err != nil {
+		t.Fatalf("ClientFirst(4096, 4096) err = %v", err)
+	}
+	wantCF4k := "n,,n=" + u4k + ",r=" + n4k
+	if cf4k != wantCF4k {
+		t.Fatalf("ClientFirst(4096, 4096) len = %d, want %d", len(cf4k), len(wantCF4k))
+	}
+
+	// 5000-byte username must succeed end-to-end in NewSCRAMClient & ClientFirst.
+	u5k := strings.Repeat("a", 5000)
+	c5k, err := NewSCRAMClient(u5k, "p", WithNonce("clientNonce123"))
+	if err != nil {
+		t.Fatalf("NewSCRAMClient(5000) err = %v", err)
+	}
+	cf5k, err := c5k.ClientFirst()
+	if err != nil {
+		t.Fatalf("ClientFirst(5000) err = %v", err)
+	}
+	if cf5k != "n,,n="+u5k+",r=clientNonce123" {
+		t.Fatalf("ClientFirst(5000) mismatch, len=%d", len(cf5k))
+	}
+}

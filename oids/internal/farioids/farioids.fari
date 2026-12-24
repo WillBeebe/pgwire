@@ -40,7 +40,7 @@ end
 
 export record BytesResult
   err: OidErr
-  val: Bytes<0, 16777216>
+  val: Bytes<0, 33554432>
 end
 
 export record SmallBytesResult
@@ -111,19 +111,27 @@ pure fn str1024_sslice(s: Utf8<0, 1024>, lo: UInt64, hi: UInt64) -> Utf8<0, 1024
   end
 end
 
-pure fn bytes_cat_16m(a: Bytes<0, 16777216>, b: Bytes<0, 16777216>) -> Bytes<0, 16777216>
-  let r: Result<Bytes<0, 16777216>, Unit> = a.concat(b)
+pure fn str64_cat_res(a: Utf8<0, 64>, b: Utf8<0, 64>) -> Result<Utf8<0, 64>, OidErr>
+  let r: Result<Utf8<0, 64>, Unit> = a.concat(b)
   match r
-    Ok(v) -> v
-    Err(_) -> a
+    Ok(v) -> Ok(v)
+    Err(_) -> Err(OidErr.OidOverflow)
   end
 end
 
-pure fn bytes_slice_16m(b: Bytes<0, 16777216>, lo: UInt64, hi: UInt64) -> Bytes<0, 16777216>
-  let r: Result<Bytes<0, 16777216>, Unit> = b.slice(lo, hi)
+pure fn bytes_cat_32m(a: Bytes<0, 33554432>, b: Bytes<0, 33554432>) -> Result<Bytes<0, 33554432>, OidErr>
+  let r: Result<Bytes<0, 33554432>, Unit> = a.concat(b)
   match r
-    Ok(v) -> v
-    Err(_) -> b""
+    Ok(v) -> Ok(v)
+    Err(_) -> Err(OidErr.OidOverflow)
+  end
+end
+
+pure fn bytes_slice_32m(b: Bytes<0, 33554432>, lo: UInt64, hi: UInt64) -> Result<Bytes<0, 33554432>, OidErr>
+  let r: Result<Bytes<0, 33554432>, Unit> = b.slice(lo, hi)
+  match r
+    Ok(v) -> Ok(v)
+    Err(_) -> Err(OidErr.OidInvalidLength)
   end
 end
 
@@ -228,17 +236,36 @@ export pure fn format_int64_text(v: Int64) -> Utf8<0, 64>
 end
 
 pure fn pad2(v: Int64) -> Utf8<0, 64>
-  let tens: UInt64 = (v / 10i64) as UInt64
-  let ones: UInt64 = (v % 10i64) as UInt64
+  let safe: UInt64 = if v < 0i64 then 0u64 else (v as UInt64) % 100u64 end
+  let tens: UInt64 = safe / 10u64
+  let ones: UInt64 = safe % 10u64
   str64_cat(digit_char(tens), digit_char(ones))
 end
 
 pure fn pad4(v: Int64) -> Utf8<0, 64>
-  let d0: Utf8<0, 64> = digit_char(((v / 1000i64) % 10i64) as UInt64)
-  let d1: Utf8<0, 64> = digit_char(((v / 100i64) % 10i64) as UInt64)
-  let d2: Utf8<0, 64> = digit_char(((v / 10i64) % 10i64) as UInt64)
-  let d3: Utf8<0, 64> = digit_char((v % 10i64) as UInt64)
+  let safe: UInt64 = if v < 0i64 then 0u64 else (v as UInt64) % 10000u64 end
+  let d0: Utf8<0, 64> = digit_char((safe / 1000u64) % 10u64)
+  let d1: Utf8<0, 64> = digit_char((safe / 100u64) % 10u64)
+  let d2: Utf8<0, 64> = digit_char((safe / 10u64) % 10u64)
+  let d3: Utf8<0, 64> = digit_char(safe % 10u64)
   str64_cat(str64_cat(d0, d1), str64_cat(d2, d3))
+end
+
+pure fn format_year_text(year: Int64) -> Utf8<0, 64>
+  if year == (-9223372036854775807i64 - 1i64) then
+    return "-9223372036854775808"
+  end
+  if year < 0i64 then
+    let pos: UInt64 = (0i64 - year) as UInt64
+    let abs_str: Utf8<0, 64> = if pos < 10000u64 then pad4(pos as Int64) else format_uint64_text(pos) end
+    return str64_cat("-", abs_str)
+  end
+  let u: UInt64 = year as UInt64
+  if u < 10000u64 then
+    pad4(year)
+  else
+    format_uint64_text(u)
+  end
 end
 
 pure fn format_frac_usec(usec: Int64) -> Utf8<0, 64>
@@ -476,11 +503,13 @@ end
 export pure fn encode_bytea_text(v: Bytes<0, 8388608>) -> BytesResult
   let hx: Utf8<0, 16777216> = v.hex_encode()
   let hx_bytes: Bytes<0, 16777216> = hx.to_bytes()
-  let out: Bytes<0, 16777216> = bytes_cat_16m(b"\\x", hx_bytes)
-  BytesResult { err: OidErr.OidOk, val: out }
+  match bytes_cat_32m(b"\\x" as Bytes<0, 33554432>, hx_bytes as Bytes<0, 33554432>)
+    Ok(out) -> BytesResult { err: OidErr.OidOk, val: out }
+    Err(e) -> BytesResult { err: e, val: b"" }
+  end
 end
 
-export pure fn decode_bytea_hex(raw: Bytes<0, 16777216>) -> BytesResult
+export pure fn decode_bytea_hex(raw: Bytes<0, 33554432>) -> BytesResult
   let n: UInt64 = raw.len()
   if n < 2u64 || raw.at(0u64).unwrap_or(0u8) != 92u8 || raw.at(1u64).unwrap_or(0u8) != 120u8 then
     return BytesResult { err: OidErr.OidInvalidValue, val: b"" }
@@ -488,15 +517,20 @@ export pure fn decode_bytea_hex(raw: Bytes<0, 16777216>) -> BytesResult
   if ((n - 2u64) % 2u64) != 0u64 then
     return BytesResult { err: OidErr.OidInvalidLength, val: b"" }
   end
-  let hex_bytes: Bytes<0, 16777216> = bytes_slice_16m(raw, 2u64, n)
-  let sr: Result<Utf8<0, 16777216>, Unit> = from_bytes(hex_bytes)
-  let hex_str: Utf8<0, 16777216> = match sr
+  let hex_bytes: Bytes<0, 33554432> = match bytes_slice_32m(raw, 2u64, n)
+    Ok(bs) -> bs
+    Err(e) -> do
+      return BytesResult { err: e, val: b"" }
+    end
+  end
+  let sr: Result<Utf8<0, 33554432>, Unit> = from_bytes(hex_bytes)
+  let hex_str: Utf8<0, 33554432> = match sr
     Ok(s) -> s
     Err(_) -> do
       return BytesResult { err: OidErr.OidInvalidValue, val: b"" }
     end
   end
-  let dr: Result<Bytes<0, 16777216>, Unit> = hex_decode(hex_str)
+  let dr: Result<Bytes<0, 33554432>, Unit> = hex_decode(hex_str)
   match dr
     Ok(dec) -> BytesResult { err: OidErr.OidOk, val: dec }
     Err(_) -> BytesResult { err: OidErr.OidInvalidValue, val: b"" }
@@ -507,29 +541,54 @@ pure fn is_octal_byte(b: UInt8) -> Bool
   b >= 48u8 && b <= 55u8
 end
 
-pure fn decode_bytea_escape(raw: Bytes<0, 16777216>) -> BytesResult
+pure fn decode_bytea_escape(raw: Bytes<0, 33554432>) -> BytesResult
   let n: UInt64 = raw.len()
   if n > 8388608u64 then
     return BytesResult { err: OidErr.OidInvalidLength, val: b"" }
   end
-  repeat max_iters 8388609 with i: UInt64 = 0u64, span_start: UInt64 = 0u64, acc: Bytes<0, 16777216> = b""
+  repeat max_iters 8388609 with i: UInt64 = 0u64, span_start: UInt64 = 0u64, acc: Bytes<0, 33554432> = b""
     let idx: UInt64 = i
     let st: UInt64 = span_start
     if idx >= n then
-      let tail: Bytes<0, 16777216> = bytes_slice_16m(raw, st, n)
-      break BytesResult { err: OidErr.OidOk, val: bytes_cat_16m(acc, tail) }
+      let tail: Bytes<0, 33554432> = match bytes_slice_32m(raw, st, n)
+        Ok(bs) -> bs
+        Err(e) -> do
+          return BytesResult { err: e, val: b"" }
+        end
+      end
+      match bytes_cat_32m(acc, tail)
+        Ok(out) -> break BytesResult { err: OidErr.OidOk, val: out }
+        Err(e) -> break BytesResult { err: e, val: b"" }
+      end
     end
     let cur: UInt8 = raw.at(idx).unwrap_or(0u8)
     if cur != 92u8 then
       continue(idx + 1u64, st, acc)
     end
-    let pre: Bytes<0, 16777216> = bytes_cat_16m(acc, bytes_slice_16m(raw, st, idx))
+    let span: Bytes<0, 33554432> = match bytes_slice_32m(raw, st, idx)
+      Ok(bs) -> bs
+      Err(e) -> do
+        return BytesResult { err: e, val: b"" }
+      end
+    end
+    let pre: Bytes<0, 33554432> = match bytes_cat_32m(acc, span)
+      Ok(bs) -> bs
+      Err(e) -> do
+        return BytesResult { err: e, val: b"" }
+      end
+    end
     if idx + 1u64 >= n then
       break BytesResult { err: OidErr.OidInvalidValue, val: b"" }
     end
     let next1: UInt8 = raw.at(idx + 1u64).unwrap_or(0u8)
     if next1 == 92u8 then
-      continue(idx + 2u64, idx + 2u64, bytes_cat_16m(pre, b"\\"))
+      let next_acc: Bytes<0, 33554432> = match bytes_cat_32m(pre, b"\\" as Bytes<0, 33554432>)
+        Ok(bs) -> bs
+        Err(e) -> do
+          return BytesResult { err: e, val: b"" }
+        end
+      end
+      continue(idx + 2u64, idx + 2u64, next_acc)
     end
     if idx + 3u64 < n then
       let d1: UInt8 = next1
@@ -540,15 +599,21 @@ pure fn decode_bytea_escape(raw: Bytes<0, 16777216>) -> BytesResult
         if oct > 255u64 then
           break BytesResult { err: OidErr.OidOverflow, val: b"" }
         end
-        let one: Bytes<0, 16777216> = u8_to_bytes(oct as UInt8)
-        continue(idx + 4u64, idx + 4u64, bytes_cat_16m(pre, one))
+        let one: Bytes<0, 33554432> = u8_to_bytes(oct as UInt8) as Bytes<0, 33554432>
+        let next_acc: Bytes<0, 33554432> = match bytes_cat_32m(pre, one)
+          Ok(bs) -> bs
+          Err(e) -> do
+            return BytesResult { err: e, val: b"" }
+          end
+        end
+        continue(idx + 4u64, idx + 4u64, next_acc)
       end
     end
     break BytesResult { err: OidErr.OidInvalidValue, val: b"" }
   end
 end
 
-export pure fn decode_bytea(raw: Bytes<0, 16777216>, format: Int16) -> BytesResult
+export pure fn decode_bytea(raw: Bytes<0, 33554432>, format: Int16) -> BytesResult
   match format
     1i16 -> BytesResult { err: OidErr.OidOk, val: raw }
     0i16 -> if raw.len() >= 2u64 && raw.at(0u64).unwrap_or(0u8) == 92u8 && raw.at(1u64).unwrap_or(0u8) == 120u8 then
@@ -895,12 +960,60 @@ export pure fn pg_micros_to_unix(micros: Int64) -> UnixSplit
   UnixSplit { err: OidErr.OidOk, unix_sec: 946684800i64 + sec, nsec: (rem * 1000i64) as Int32, is_wall_clock: false }
 end
 
-export pure fn format_timestamp_text(year: Int64, month: Int64, day: Int64, hour: Int64, min: Int64, sec: Int64, usec: Int64, with_tz: Bool) -> Utf8<0, 64>
-  let date_str: Utf8<0, 64> = str64_cat(str64_cat(pad4(year), "-"), str64_cat(str64_cat(pad2(month), "-"), pad2(day)))
+export pure fn format_timestamp_text(year: Int64, month: Int64, day: Int64, hour: Int64, min: Int64, sec: Int64, usec: Int64, with_tz: Bool) -> Result<Utf8<0, 64>, OidErr>
+  if month < 1i64 || month > 12i64 || day < 1i64 || day > 31i64 || hour < 0i64 || hour > 23i64 || min < 0i64 || min > 59i64 || sec < 0i64 || sec > 59i64 || usec < 0i64 || usec > 999999i64 then
+    return Err(OidErr.OidInvalidValue)
+  end
+  let y_str: Utf8<0, 64> = format_year_text(year)
+  let date_p1: Utf8<0, 64> = match str64_cat_res(y_str, "-")
+    Ok(v) -> v
+    Err(e) -> do
+      return Err(e)
+    end
+  end
+  let date_p2: Utf8<0, 64> = match str64_cat_res(pad2(month), "-")
+    Ok(v) -> v
+    Err(e) -> do
+      return Err(e)
+    end
+  end
+  let date_p3: Utf8<0, 64> = match str64_cat_res(date_p2, pad2(day))
+    Ok(v) -> v
+    Err(e) -> do
+      return Err(e)
+    end
+  end
+  let date_str: Utf8<0, 64> = match str64_cat_res(date_p1, date_p3)
+    Ok(v) -> v
+    Err(e) -> do
+      return Err(e)
+    end
+  end
   let time_str: Utf8<0, 64> = str64_cat(str64_cat(pad2(hour), ":"), str64_cat(str64_cat(pad2(min), ":"), pad2(sec)))
   let frac_str: Utf8<0, 64> = format_frac_usec(usec)
-  let core: Utf8<0, 64> = str64_cat(str64_cat(date_str, " "), str64_cat(time_str, frac_str))
-  if with_tz then str64_cat(core, "+00:00") else core end
+  let ts_right: Utf8<0, 64> = match str64_cat_res(time_str, frac_str)
+    Ok(v) -> v
+    Err(e) -> do
+      return Err(e)
+    end
+  end
+  let date_sp: Utf8<0, 64> = match str64_cat_res(date_str, " ")
+    Ok(v) -> v
+    Err(e) -> do
+      return Err(e)
+    end
+  end
+  let core: Utf8<0, 64> = match str64_cat_res(date_sp, ts_right)
+    Ok(v) -> v
+    Err(e) -> do
+      return Err(e)
+    end
+  end
+  if with_tz then
+    str64_cat_res(core, "+00:00")
+  else
+    Ok(core)
+  end
 end
 
 export pure fn parse_timestamp_text(raw: Bytes<0, 1024>, allow_date_only: Bool, as_wall_clock: Bool) -> UnixSplit
@@ -1137,5 +1250,11 @@ export pure fn sample_farioids_boundaries(unused: Int64) -> Bool
     (OidOverflow, OidOk, OidOk) -> ep_ts.val == 0i64 && ts_parsed.nsec == 123456000i32
     _ -> false
   end
-  unk_ok && bool_ok && int_ok && bytea_ok && uuid_ok && ts_ok && unused == 0i64
+  let ts_neg = format_timestamp_text(-1i64, 1i64, 1i64, 0i64, 0i64, 0i64, 0i64, false)
+  let ts_5d = format_timestamp_text(10000i64, 1i64, 1i64, 0i64, 0i64, 0i64, 0i64, false)
+  let ts_fmt_ok: Bool = match (ts_neg, ts_5d)
+    (Ok(s1), Ok(s2)) -> s1.eq("-0001-01-01 00:00:00") && s2.eq("10000-01-01 00:00:00")
+    _ -> false
+  end
+  unk_ok && bool_ok && int_ok && bytea_ok && uuid_ok && ts_ok && ts_fmt_ok && unused == 0i64
 end

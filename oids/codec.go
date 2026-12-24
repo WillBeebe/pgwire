@@ -418,7 +418,14 @@ func EncodeTimestamp(t time.Time, format Format) ([]byte, error) {
 	switch format {
 	case FormatText:
 		y, m, d, h, min, s, us := timeComponentsUTC(wt)
-		return []byte(farioids.FormatTimestampText(y, m, d, h, min, s, us, false)), nil
+		res, err := farioids.TryFormatTimestampText(y, m, d, h, min, s, us, false)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %v", ErrInvalidValue, err)
+		}
+		if !res.Ok {
+			return nil, fariErrToGo(res.Err, "timestamp text encode")
+		}
+		return []byte(res.Val), nil
 	case FormatBinary:
 		return encodeTimeBinary(wt)
 	default:
@@ -452,7 +459,14 @@ func EncodeTimestamptz(t time.Time, format Format) ([]byte, error) {
 	switch format {
 	case FormatText:
 		y, m, d, h, min, s, us := timeComponentsUTC(ut)
-		return []byte(farioids.FormatTimestampText(y, m, d, h, min, s, us, true)), nil
+		res, err := farioids.TryFormatTimestampText(y, m, d, h, min, s, us, true)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %v", ErrInvalidValue, err)
+		}
+		if !res.Ok {
+			return nil, fariErrToGo(res.Err, "timestamptz text encode")
+		}
+		return []byte(res.Val), nil
 	case FormatBinary:
 		return encodeTimeBinary(ut)
 	default:

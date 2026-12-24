@@ -3,6 +3,8 @@ package auth
 import (
 	"errors"
 	"fmt"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/WillBeebe/pgwire/auth/internal/fariauth"
 )
@@ -14,6 +16,8 @@ var (
 	ErrProhibitedCharacter = errors.New("auth: prohibited SASLPrep character")
 )
 
+const saslPrepChunkBytes = 65536
+
 // SASLPrep prepares a username or password string according to RFC 4013
 // mapping and prohibited-character rules using only the Go standard library.
 //
@@ -23,22 +27,55 @@ var (
 // Note: Go's standard library does not expose Unicode NFKC normalization tables,
 // so precomposed/ASCII strings are processed without external NFKC tables.
 func SASLPrep(s string) (string, error) {
-	res, err := fariauth.TrySaslprepBytes([]byte(s))
-	if err != nil {
-		return "", fmt.Errorf("%w: input too long: %v", ErrProhibitedCharacter, err)
-	}
-	if err := mapFariSASLErr(res); err != nil {
-		return "", err
-	}
-	return res.Value, nil
+	return runFariSASLPrep(s, false)
 }
 
 // EscapeSASLName prepares a SCRAM username with SASLPrep and escapes '=' and ','
 // as "=3D" and "=2C" per RFC 5802 Section 5.1.
 func EscapeSASLName(name string) (string, error) {
-	res, err := fariauth.TryEscapeSaslNameBytes([]byte(name))
+	return runFariSASLPrep(name, true)
+}
+
+func runFariSASLPrep(s string, escape bool) (string, error) {
+	if !utf8.ValidString(s) {
+		return "", ErrInvalidUTF8
+	}
+	if len(s) <= saslPrepChunkBytes {
+		return runFariSASLPrepChunk([]byte(s), escape)
+	}
+	var out strings.Builder
+	out.Grow(len(s))
+	for off := 0; off < len(s); {
+		end := off + saslPrepChunkBytes
+		if end >= len(s) {
+			end = len(s)
+		} else {
+			for end > off && !utf8.RuneStart(s[end]) {
+				end--
+			}
+		}
+		piece, err := runFariSASLPrepChunk([]byte(s[off:end]), escape)
+		if err != nil {
+			return "", err
+		}
+		out.WriteString(piece)
+		off = end
+	}
+	return out.String(), nil
+}
+
+func runFariSASLPrepChunk(chunk []byte, escape bool) (string, error) {
+	var (
+		res fariauth.SASLPrepResult
+		err error
+	)
+	if escape {
+		res, err = fariauth.TryEscapeSaslNameBytes(chunk)
+	} else {
+		res, err = fariauth.TrySaslprepBytes(chunk)
+	}
 	if err != nil {
-		return "", fmt.Errorf("%w: input too long: %v", ErrProhibitedCharacter, err)
+		return "", fmt.Errorf("auth: SASLPrep failure: %w", err)
 	}
 	if err := mapFariSASLErr(res); err != nil {
 		return "", err
