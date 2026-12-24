@@ -2,7 +2,8 @@ package wire
 
 import (
 	"fmt"
-	"math"
+
+	"github.com/WillBeebe/pgwire/wire/internal/fariwire"
 )
 
 // PostgreSQL Authentication* subtype codes inside tag 'R' messages.
@@ -33,7 +34,8 @@ func (m *AuthenticationOk) AppendEncode(dst []byte) ([]byte, error) {
 	if m == nil {
 		return nil, fmt.Errorf("%w: nil AuthenticationOk", ErrMalformedMessage)
 	}
-	return appendAuthFrame(dst, AuthOK, nil)
+	out, err := fariwire.TryEncodeAuthEmpty(AuthOK)
+	return appendBytesOutcome(dst, out, err)
 }
 
 // AuthenticationKerberosV5 ('R', 2) requests Kerberos V5 authentication.
@@ -49,7 +51,8 @@ func (m *AuthenticationKerberosV5) AppendEncode(dst []byte) ([]byte, error) {
 	if m == nil {
 		return nil, fmt.Errorf("%w: nil AuthenticationKerberosV5", ErrMalformedMessage)
 	}
-	return appendAuthFrame(dst, AuthKerberosV5, nil)
+	out, err := fariwire.TryEncodeAuthEmpty(AuthKerberosV5)
+	return appendBytesOutcome(dst, out, err)
 }
 
 // AuthenticationCleartextPassword ('R', 3) requests a cleartext password.
@@ -65,10 +68,11 @@ func (m *AuthenticationCleartextPassword) AppendEncode(dst []byte) ([]byte, erro
 	if m == nil {
 		return nil, fmt.Errorf("%w: nil AuthenticationCleartextPassword", ErrMalformedMessage)
 	}
-	return appendAuthFrame(dst, AuthCleartextPassword, nil)
+	out, err := fariwire.TryEncodeAuthEmpty(AuthCleartextPassword)
+	return appendBytesOutcome(dst, out, err)
 }
 
-// AuthenticationMD5Password ('R', 5) requests an MD5-hashed password using Salt.
+// AuthenticationMD5Password ('R', 5) requests an MD5-salted password.
 type AuthenticationMD5Password struct {
 	Salt [4]byte
 }
@@ -83,12 +87,11 @@ func (m *AuthenticationMD5Password) AppendEncode(dst []byte) ([]byte, error) {
 	if m == nil {
 		return nil, fmt.Errorf("%w: nil AuthenticationMD5Password", ErrMalformedMessage)
 	}
-	return appendAuthFrame(dst, AuthMD5Password, func(b []byte) ([]byte, error) {
-		return append(b, m.Salt[:]...), nil
-	})
+	out, err := fariwire.TryEncodeAuthMd5(m.Salt[:])
+	return appendBytesOutcome(dst, out, err)
 }
 
-// AuthenticationSCMCredential ('R', 6) requests SCM credentials (legacy Unix sockets).
+// AuthenticationSCMCredential ('R', 6) requests SCM credentials.
 type AuthenticationSCMCredential struct{}
 
 func (*AuthenticationSCMCredential) isBackendMessage() {}
@@ -101,10 +104,11 @@ func (m *AuthenticationSCMCredential) AppendEncode(dst []byte) ([]byte, error) {
 	if m == nil {
 		return nil, fmt.Errorf("%w: nil AuthenticationSCMCredential", ErrMalformedMessage)
 	}
-	return appendAuthFrame(dst, AuthSCMCredential, nil)
+	out, err := fariwire.TryEncodeAuthEmpty(AuthSCMCredential)
+	return appendBytesOutcome(dst, out, err)
 }
 
-// AuthenticationGSS ('R', 7) requests GSSAPI authentication.
+// AuthenticationGSS ('R', 7) initiates GSSAPI authentication.
 type AuthenticationGSS struct{}
 
 func (*AuthenticationGSS) isBackendMessage() {}
@@ -117,7 +121,8 @@ func (m *AuthenticationGSS) AppendEncode(dst []byte) ([]byte, error) {
 	if m == nil {
 		return nil, fmt.Errorf("%w: nil AuthenticationGSS", ErrMalformedMessage)
 	}
-	return appendAuthFrame(dst, AuthGSS, nil)
+	out, err := fariwire.TryEncodeAuthEmpty(AuthGSS)
+	return appendBytesOutcome(dst, out, err)
 }
 
 // AuthenticationGSSContinue ('R', 8) carries GSSAPI/SSPI continuation data.
@@ -135,12 +140,14 @@ func (m *AuthenticationGSSContinue) AppendEncode(dst []byte) ([]byte, error) {
 	if m == nil {
 		return nil, fmt.Errorf("%w: nil AuthenticationGSSContinue", ErrMalformedMessage)
 	}
-	return appendAuthFrame(dst, AuthGSSContinue, func(b []byte) ([]byte, error) {
-		return append(b, m.Data...), nil
-	})
+	if err := checkPayloadInt32Len(len(m.Data), "AuthenticationGSSContinue"); err != nil {
+		return nil, err
+	}
+	out, err := fariwire.TryEncodeAuthData(AuthGSSContinue, nonNilBytes(m.Data))
+	return appendBytesOutcome(dst, out, err)
 }
 
-// AuthenticationSSPI ('R', 9) requests SSPI authentication.
+// AuthenticationSSPI ('R', 9) initiates SSPI authentication.
 type AuthenticationSSPI struct{}
 
 func (*AuthenticationSSPI) isBackendMessage() {}
@@ -153,10 +160,11 @@ func (m *AuthenticationSSPI) AppendEncode(dst []byte) ([]byte, error) {
 	if m == nil {
 		return nil, fmt.Errorf("%w: nil AuthenticationSSPI", ErrMalformedMessage)
 	}
-	return appendAuthFrame(dst, AuthSSPI, nil)
+	out, err := fariwire.TryEncodeAuthEmpty(AuthSSPI)
+	return appendBytesOutcome(dst, out, err)
 }
 
-// AuthenticationSASL ('R', 10) lists the server's supported SASL mechanisms.
+// AuthenticationSASL ('R', 10) lists supported SASL mechanisms (e.g., SCRAM-SHA-256).
 type AuthenticationSASL struct {
 	Mechanisms []string
 }
@@ -171,19 +179,15 @@ func (m *AuthenticationSASL) AppendEncode(dst []byte) ([]byte, error) {
 	if m == nil {
 		return nil, fmt.Errorf("%w: nil AuthenticationSASL", ErrMalformedMessage)
 	}
-	return appendAuthFrame(dst, AuthSASL, func(b []byte) ([]byte, error) {
-		var err error
-		for _, mech := range m.Mechanisms {
-			if mech == "" {
-				return nil, fmt.Errorf("%w: empty SASL mechanism name", ErrMalformedMessage)
-			}
-			b, err = appendCString(b, mech)
-			if err != nil {
-				return nil, err
-			}
-		}
-		return append(b, 0), nil
-	})
+	if err := checkMaxCount(len(m.Mechanisms), fariwire.MaxSaslMechanisms(), "too many SASL mechanisms"); err != nil {
+		return nil, err
+	}
+	mechs := m.Mechanisms
+	if mechs == nil {
+		mechs = []string{}
+	}
+	out, err := fariwire.TryEncodeAuthSasl(mechs)
+	return appendBytesOutcome(dst, out, err)
 }
 
 // AuthenticationSASLContinue ('R', 11) carries a SASL server challenge.
@@ -201,12 +205,14 @@ func (m *AuthenticationSASLContinue) AppendEncode(dst []byte) ([]byte, error) {
 	if m == nil {
 		return nil, fmt.Errorf("%w: nil AuthenticationSASLContinue", ErrMalformedMessage)
 	}
-	return appendAuthFrame(dst, AuthSASLContinue, func(b []byte) ([]byte, error) {
-		return append(b, m.Data...), nil
-	})
+	if err := checkPayloadInt32Len(len(m.Data), "AuthenticationSASLContinue"); err != nil {
+		return nil, err
+	}
+	out, err := fariwire.TryEncodeAuthData(AuthSASLContinue, nonNilBytes(m.Data))
+	return appendBytesOutcome(dst, out, err)
 }
 
-// AuthenticationSASLFinal ('R', 12) carries the final SASL server verification data.
+// AuthenticationSASLFinal ('R', 12) carries final SASL verification data.
 type AuthenticationSASLFinal struct {
 	Data []byte
 }
@@ -221,9 +227,11 @@ func (m *AuthenticationSASLFinal) AppendEncode(dst []byte) ([]byte, error) {
 	if m == nil {
 		return nil, fmt.Errorf("%w: nil AuthenticationSASLFinal", ErrMalformedMessage)
 	}
-	return appendAuthFrame(dst, AuthSASLFinal, func(b []byte) ([]byte, error) {
-		return append(b, m.Data...), nil
-	})
+	if err := checkPayloadInt32Len(len(m.Data), "AuthenticationSASLFinal"); err != nil {
+		return nil, err
+	}
+	out, err := fariwire.TryEncodeAuthData(AuthSASLFinal, nonNilBytes(m.Data))
+	return appendBytesOutcome(dst, out, err)
 }
 
 // BackendKeyData ('K') provides cancellation credentials for the connection.
@@ -241,14 +249,11 @@ func (m *BackendKeyData) AppendEncode(dst []byte) ([]byte, error) {
 	if m == nil {
 		return nil, fmt.Errorf("%w: nil BackendKeyData", ErrMalformedMessage)
 	}
-	return appendTaggedFrame(dst, TagBackendKeyData, func(b []byte) ([]byte, error) {
-		b = appendInt32(b, m.PID)
-		b = appendInt32(b, m.SecretKey)
-		return b, nil
-	})
+	out, err := fariwire.TryEncodeBackendKeyData(m.PID, m.SecretKey)
+	return appendBytesOutcome(dst, out, err)
 }
 
-// BindComplete ('2') indicates a Bind request succeeded.
+// BindComplete ('2') confirms completion of a Bind message.
 type BindComplete struct{}
 
 func (*BindComplete) isBackendMessage() {}
@@ -260,10 +265,14 @@ func (m *BindComplete) AppendEncode(dst []byte) ([]byte, error) {
 	if m == nil {
 		return nil, fmt.Errorf("%w: nil BindComplete", ErrMalformedMessage)
 	}
-	return appendEmptyFrame(dst, TagBindComplete), nil
+	raw, err := fariwire.TryEncodeEmptyFrame(TagBindComplete)
+	if err != nil {
+		return nil, wrapFariTrap(err)
+	}
+	return append(dst, raw...), nil
 }
 
-// CloseComplete ('3') indicates a Close request succeeded.
+// CloseComplete ('3') confirms completion of a Close message.
 type CloseComplete struct{}
 
 func (*CloseComplete) isBackendMessage() {}
@@ -275,10 +284,14 @@ func (m *CloseComplete) AppendEncode(dst []byte) ([]byte, error) {
 	if m == nil {
 		return nil, fmt.Errorf("%w: nil CloseComplete", ErrMalformedMessage)
 	}
-	return appendEmptyFrame(dst, TagCloseComplete), nil
+	raw, err := fariwire.TryEncodeEmptyFrame(TagCloseComplete)
+	if err != nil {
+		return nil, wrapFariTrap(err)
+	}
+	return append(dst, raw...), nil
 }
 
-// CommandComplete ('C') signals completion of a SQL command with its command tag.
+// CommandComplete ('C') marks completion of a SQL command with its command tag.
 type CommandComplete struct {
 	CommandTag string
 }
@@ -292,12 +305,11 @@ func (m *CommandComplete) AppendEncode(dst []byte) ([]byte, error) {
 	if m == nil {
 		return nil, fmt.Errorf("%w: nil CommandComplete", ErrMalformedMessage)
 	}
-	return appendTaggedFrame(dst, TagCommandComplete, func(b []byte) ([]byte, error) {
-		return appendCString(b, m.CommandTag)
-	})
+	out, err := fariwire.TryEncodeCommandComplete(m.CommandTag)
+	return appendBytesOutcome(dst, out, err)
 }
 
-// CopyInResponse ('G') indicates the backend is ready to receive COPY IN data.
+// CopyInResponse ('G') transitions the connection into COPY FROM STDIN mode.
 type CopyInResponse struct {
 	OverallFormat int8
 	ColumnFormats []int16
@@ -312,10 +324,18 @@ func (m *CopyInResponse) AppendEncode(dst []byte) ([]byte, error) {
 	if m == nil {
 		return nil, fmt.Errorf("%w: nil CopyInResponse", ErrMalformedMessage)
 	}
-	return appendCopyResponseFrame(dst, TagCopyInResponse, m.OverallFormat, m.ColumnFormats)
+	if err := checkInt16Count(len(m.ColumnFormats), "CopyResponse column"); err != nil {
+		return nil, err
+	}
+	cf := m.ColumnFormats
+	if cf == nil {
+		cf = []int16{}
+	}
+	out, err := fariwire.TryEncodeCopyResponse(TagCopyInResponse, m.OverallFormat, cf)
+	return appendBytesOutcome(dst, out, err)
 }
 
-// CopyOutResponse ('H') indicates the backend is starting to send COPY OUT data.
+// CopyOutResponse ('H') transitions the connection into COPY TO STDOUT mode.
 type CopyOutResponse struct {
 	OverallFormat int8
 	ColumnFormats []int16
@@ -330,10 +350,18 @@ func (m *CopyOutResponse) AppendEncode(dst []byte) ([]byte, error) {
 	if m == nil {
 		return nil, fmt.Errorf("%w: nil CopyOutResponse", ErrMalformedMessage)
 	}
-	return appendCopyResponseFrame(dst, TagCopyOutResponse, m.OverallFormat, m.ColumnFormats)
+	if err := checkInt16Count(len(m.ColumnFormats), "CopyResponse column"); err != nil {
+		return nil, err
+	}
+	cf := m.ColumnFormats
+	if cf == nil {
+		cf = []int16{}
+	}
+	out, err := fariwire.TryEncodeCopyResponse(TagCopyOutResponse, m.OverallFormat, cf)
+	return appendBytesOutcome(dst, out, err)
 }
 
-// CopyBothResponse ('W') indicates bidirectional COPY BOTH mode (replication).
+// CopyBothResponse ('W') transitions the connection into bidirectional COPY mode.
 type CopyBothResponse struct {
 	OverallFormat int8
 	ColumnFormats []int16
@@ -348,12 +376,19 @@ func (m *CopyBothResponse) AppendEncode(dst []byte) ([]byte, error) {
 	if m == nil {
 		return nil, fmt.Errorf("%w: nil CopyBothResponse", ErrMalformedMessage)
 	}
-	return appendCopyResponseFrame(dst, TagCopyBothResponse, m.OverallFormat, m.ColumnFormats)
+	if err := checkInt16Count(len(m.ColumnFormats), "CopyResponse column"); err != nil {
+		return nil, err
+	}
+	cf := m.ColumnFormats
+	if cf == nil {
+		cf = []int16{}
+	}
+	out, err := fariwire.TryEncodeCopyResponse(TagCopyBothResponse, m.OverallFormat, cf)
+	return appendBytesOutcome(dst, out, err)
 }
 
-// DataRow ('D') contains one row of query result column values.
-// A nil element denotes SQL NULL (wire length -1); a non-nil zero-length slice
-// []byte{} denotes an empty non-NULL value (wire length 0).
+// DataRow ('D') carries one result row. Each column is nil for SQL NULL, or
+// non-nil (including []byte{}) for a concrete value.
 type DataRow struct {
 	Values [][]byte
 }
@@ -367,27 +402,14 @@ func (m *DataRow) AppendEncode(dst []byte) ([]byte, error) {
 	if m == nil {
 		return nil, fmt.Errorf("%w: nil DataRow", ErrMalformedMessage)
 	}
-	if len(m.Values) > math.MaxInt16 {
-		return nil, fmt.Errorf("%w: DataRow column count %d exceeds int16", ErrMalformedMessage, len(m.Values))
+	if err := checkInt16Count(len(m.Values), "DataRow column"); err != nil {
+		return nil, err
 	}
-	return appendTaggedFrame(dst, TagDataRow, func(b []byte) ([]byte, error) {
-		b = appendInt16(b, int16(len(m.Values)))
-		for _, val := range m.Values {
-			if val == nil {
-				b = appendInt32(b, -1)
-				continue
-			}
-			if len(val) > math.MaxInt32 {
-				return nil, fmt.Errorf("%w: DataRow column length %d overflows int32", ErrFrameTooLarge, len(val))
-			}
-			b = appendInt32(b, int32(len(val)))
-			b = append(b, val...)
-		}
-		return b, nil
-	})
+	out, err := fariwire.TryEncodeDataRow(toFariOptBytesSlice(m.Values))
+	return appendBytesOutcome(dst, out, err)
 }
 
-// EmptyQueryResponse ('I') acknowledges an empty query string.
+// EmptyQueryResponse ('I') responds to an empty query string.
 type EmptyQueryResponse struct{}
 
 func (*EmptyQueryResponse) isBackendMessage() {}
@@ -399,10 +421,14 @@ func (m *EmptyQueryResponse) AppendEncode(dst []byte) ([]byte, error) {
 	if m == nil {
 		return nil, fmt.Errorf("%w: nil EmptyQueryResponse", ErrMalformedMessage)
 	}
-	return appendEmptyFrame(dst, TagEmptyQueryResponse), nil
+	raw, err := fariwire.TryEncodeEmptyFrame(TagEmptyQueryResponse)
+	if err != nil {
+		return nil, wrapFariTrap(err)
+	}
+	return append(dst, raw...), nil
 }
 
-// NoData ('n') indicates a Describe response for a statement/portal that returns no rows.
+// NoData ('n') indicates a described statement or portal returns no rows.
 type NoData struct{}
 
 func (*NoData) isBackendMessage() {}
@@ -414,7 +440,11 @@ func (m *NoData) AppendEncode(dst []byte) ([]byte, error) {
 	if m == nil {
 		return nil, fmt.Errorf("%w: nil NoData", ErrMalformedMessage)
 	}
-	return appendEmptyFrame(dst, TagNoData), nil
+	raw, err := fariwire.TryEncodeEmptyFrame(TagNoData)
+	if err != nil {
+		return nil, wrapFariTrap(err)
+	}
+	return append(dst, raw...), nil
 }
 
 // NotificationResponse ('A') delivers an asynchronous LISTEN/NOTIFY event.
@@ -433,18 +463,11 @@ func (m *NotificationResponse) AppendEncode(dst []byte) ([]byte, error) {
 	if m == nil {
 		return nil, fmt.Errorf("%w: nil NotificationResponse", ErrMalformedMessage)
 	}
-	return appendTaggedFrame(dst, TagNotificationResponse, func(b []byte) ([]byte, error) {
-		var err error
-		b = appendInt32(b, m.PID)
-		b, err = appendCString(b, m.Channel)
-		if err != nil {
-			return nil, err
-		}
-		return appendCString(b, m.Payload)
-	})
+	out, err := fariwire.TryEncodeNotificationResponse(m.PID, m.Channel, m.Payload)
+	return appendBytesOutcome(dst, out, err)
 }
 
-// ParameterDescription ('t') describes the inferred parameter OIDs for a prepared statement.
+// ParameterDescription ('t') lists expected parameter type OIDs for a statement.
 type ParameterDescription struct {
 	ParameterOIDs []uint32
 }
@@ -458,19 +481,18 @@ func (m *ParameterDescription) AppendEncode(dst []byte) ([]byte, error) {
 	if m == nil {
 		return nil, fmt.Errorf("%w: nil ParameterDescription", ErrMalformedMessage)
 	}
-	if len(m.ParameterOIDs) > math.MaxInt16 {
-		return nil, fmt.Errorf("%w: ParameterDescription count %d exceeds int16", ErrMalformedMessage, len(m.ParameterOIDs))
+	if err := checkInt16Count(len(m.ParameterOIDs), "ParameterDescription"); err != nil {
+		return nil, err
 	}
-	return appendTaggedFrame(dst, TagParameterDescription, func(b []byte) ([]byte, error) {
-		b = appendInt16(b, int16(len(m.ParameterOIDs)))
-		for _, oid := range m.ParameterOIDs {
-			b = appendUint32(b, oid)
-		}
-		return b, nil
-	})
+	oids := m.ParameterOIDs
+	if oids == nil {
+		oids = []uint32{}
+	}
+	out, err := fariwire.TryEncodeParameterDescription(oids)
+	return appendBytesOutcome(dst, out, err)
 }
 
-// ParameterStatus ('S') reports a server run-time parameter value.
+// ParameterStatus ('S') reports a run-time session parameter value.
 type ParameterStatus struct {
 	Name  string
 	Value string
@@ -485,17 +507,11 @@ func (m *ParameterStatus) AppendEncode(dst []byte) ([]byte, error) {
 	if m == nil {
 		return nil, fmt.Errorf("%w: nil ParameterStatus", ErrMalformedMessage)
 	}
-	return appendTaggedFrame(dst, TagParameterStatus, func(b []byte) ([]byte, error) {
-		var err error
-		b, err = appendCString(b, m.Name)
-		if err != nil {
-			return nil, err
-		}
-		return appendCString(b, m.Value)
-	})
+	out, err := fariwire.TryEncodeParameterStatus(m.Name, m.Value)
+	return appendBytesOutcome(dst, out, err)
 }
 
-// ParseComplete ('1') indicates a Parse request succeeded.
+// ParseComplete ('1') confirms completion of a Parse message.
 type ParseComplete struct{}
 
 func (*ParseComplete) isBackendMessage() {}
@@ -507,10 +523,14 @@ func (m *ParseComplete) AppendEncode(dst []byte) ([]byte, error) {
 	if m == nil {
 		return nil, fmt.Errorf("%w: nil ParseComplete", ErrMalformedMessage)
 	}
-	return appendEmptyFrame(dst, TagParseComplete), nil
+	raw, err := fariwire.TryEncodeEmptyFrame(TagParseComplete)
+	if err != nil {
+		return nil, wrapFariTrap(err)
+	}
+	return append(dst, raw...), nil
 }
 
-// PortalSuspended ('s') indicates Execute hit MaxRows before exhausting the portal.
+// PortalSuspended ('s') indicates Execute reached its row limit before completion.
 type PortalSuspended struct{}
 
 func (*PortalSuspended) isBackendMessage() {}
@@ -522,7 +542,11 @@ func (m *PortalSuspended) AppendEncode(dst []byte) ([]byte, error) {
 	if m == nil {
 		return nil, fmt.Errorf("%w: nil PortalSuspended", ErrMalformedMessage)
 	}
-	return appendEmptyFrame(dst, TagPortalSuspended), nil
+	raw, err := fariwire.TryEncodeEmptyFrame(TagPortalSuspended)
+	if err != nil {
+		return nil, wrapFariTrap(err)
+	}
+	return append(dst, raw...), nil
 }
 
 // ReadyForQuery ('Z') signals the backend is ready for a new query cycle.
@@ -539,15 +563,11 @@ func (m *ReadyForQuery) AppendEncode(dst []byte) ([]byte, error) {
 	if m == nil {
 		return nil, fmt.Errorf("%w: nil ReadyForQuery", ErrMalformedMessage)
 	}
-	if err := validateTxStatus(m.TxStatus); err != nil {
-		return nil, err
-	}
-	return appendTaggedFrame(dst, TagReadyForQuery, func(b []byte) ([]byte, error) {
-		return append(b, m.TxStatus), nil
-	})
+	out, err := fariwire.TryEncodeReadyForQuery(m.TxStatus)
+	return appendBytesOutcome(dst, out, err)
 }
 
-// FieldDescription describes a single column in a RowDescription ('T') message.
+// FieldDescription describes a single column in a RowDescription message.
 type FieldDescription struct {
 	Name         string
 	TableOID     uint32
@@ -558,7 +578,7 @@ type FieldDescription struct {
 	Format       int16
 }
 
-// RowDescription ('T') describes the columns returned by a query or portal.
+// RowDescription ('T') describes the columns of subsequent DataRow messages.
 type RowDescription struct {
 	Fields []FieldDescription
 }
@@ -572,395 +592,136 @@ func (m *RowDescription) AppendEncode(dst []byte) ([]byte, error) {
 	if m == nil {
 		return nil, fmt.Errorf("%w: nil RowDescription", ErrMalformedMessage)
 	}
-	if len(m.Fields) > math.MaxInt16 {
-		return nil, fmt.Errorf("%w: RowDescription field count %d exceeds int16", ErrMalformedMessage, len(m.Fields))
+	if err := checkInt16Count(len(m.Fields), "RowDescription field"); err != nil {
+		return nil, err
 	}
-	return appendTaggedFrame(dst, TagRowDescription, func(b []byte) ([]byte, error) {
-		b = appendInt16(b, int16(len(m.Fields)))
-		var err error
-		for i := range m.Fields {
-			f := &m.Fields[i]
-			if err := validateFormatCode(f.Format); err != nil {
-				return nil, err
-			}
-			b, err = appendCString(b, f.Name)
-			if err != nil {
-				return nil, err
-			}
-			b = appendUint32(b, f.TableOID)
-			b = appendInt16(b, f.ColumnAttr)
-			b = appendUint32(b, f.TypeOID)
-			b = appendInt16(b, f.TypeSize)
-			b = appendInt32(b, f.TypeModifier)
-			b = appendInt16(b, f.Format)
+	fields := make([]fariwire.RowFieldIn, len(m.Fields))
+	for i, f := range m.Fields {
+		fields[i] = fariwire.RowFieldIn{
+			Name:         f.Name,
+			TableOid:     f.TableOID,
+			ColumnAttr:   f.ColumnAttr,
+			TypeOid:      f.TypeOID,
+			TypeSize:     f.TypeSize,
+			TypeModifier: f.TypeModifier,
+			Format:       f.Format,
 		}
-		return b, nil
-	})
+	}
+	out, err := fariwire.TryEncodeRowDescription(fields)
+	return appendBytesOutcome(dst, out, err)
 }
 
-// DecodeBackend decodes a tagged PostgreSQL backend frame payload into the
-// corresponding BackendMessage concrete type.
+// DecodeBackend decodes a tagged backend frame into its corresponding BackendMessage.
 func DecodeBackend(tag byte, payload []byte) (BackendMessage, error) {
-	switch tag {
-	case TagAuthentication:
-		return decodeAuthentication(payload)
-	case TagBackendKeyData:
-		if len(payload) != 8 {
-			return nil, fmt.Errorf("%w: BackendKeyData length %d != 8", ErrMalformedMessage, len(payload))
-		}
-		pid, rem, _ := readInt32(payload)
-		secret, _, _ := readInt32(rem)
-		return &BackendKeyData{PID: pid, SecretKey: secret}, nil
-	case TagBindComplete:
-		return expectEmptyBackend(payload, "BindComplete", &BindComplete{})
-	case TagCloseComplete:
-		return expectEmptyBackend(payload, "CloseComplete", &CloseComplete{})
-	case TagCommandComplete:
-		cmdTag, rem, err := readCString(payload)
-		if err != nil {
-			return nil, err
-		}
-		if len(rem) != 0 {
-			return nil, fmt.Errorf("%w: CommandComplete has %d trailing bytes", ErrMalformedMessage, len(rem))
-		}
-		return &CommandComplete{CommandTag: cmdTag}, nil
-	case TagCopyInResponse:
-		overall, cols, err := decodeCopyResponseFields(payload)
-		if err != nil {
-			return nil, err
-		}
-		return &CopyInResponse{OverallFormat: overall, ColumnFormats: cols}, nil
-	case TagCopyOutResponse:
-		overall, cols, err := decodeCopyResponseFields(payload)
-		if err != nil {
-			return nil, err
-		}
-		return &CopyOutResponse{OverallFormat: overall, ColumnFormats: cols}, nil
-	case TagCopyBothResponse:
-		overall, cols, err := decodeCopyResponseFields(payload)
-		if err != nil {
-			return nil, err
-		}
-		return &CopyBothResponse{OverallFormat: overall, ColumnFormats: cols}, nil
-	case TagCopyData:
-		data := cloneBytes(payload)
-		if data == nil {
-			data = []byte{}
-		}
-		return &CopyData{Data: data}, nil
-	case TagCopyDone:
-		return expectEmptyBackend(payload, "CopyDone", &CopyDone{})
-	case TagDataRow:
-		return decodeDataRow(payload)
-	case TagEmptyQueryResponse:
-		return expectEmptyBackend(payload, "EmptyQueryResponse", &EmptyQueryResponse{})
-	case TagErrorResponse:
-		return decodeDiagnosticFields(payload)
-	case TagNoData:
-		return expectEmptyBackend(payload, "NoData", &NoData{})
-	case TagNoticeResponse:
-		e, err := decodeDiagnosticFields(payload)
-		if err != nil {
-			return nil, err
-		}
-		return (*NoticeResponse)(e), nil
-	case TagNotificationResponse:
-		pid, rem, err := readInt32(payload)
-		if err != nil {
-			return nil, err
-		}
-		channel, rem, err := readCString(rem)
-		if err != nil {
-			return nil, err
-		}
-		notePayload, rem, err := readCString(rem)
-		if err != nil {
-			return nil, err
-		}
-		if len(rem) != 0 {
-			return nil, fmt.Errorf("%w: NotificationResponse has %d trailing bytes", ErrMalformedMessage, len(rem))
-		}
-		return &NotificationResponse{PID: pid, Channel: channel, Payload: notePayload}, nil
-	case TagParameterDescription:
-		return decodeParameterDescription(payload)
-	case TagParameterStatus:
-		name, rem, err := readCString(payload)
-		if err != nil {
-			return nil, err
-		}
-		val, rem, err := readCString(rem)
-		if err != nil {
-			return nil, err
-		}
-		if len(rem) != 0 {
-			return nil, fmt.Errorf("%w: ParameterStatus has %d trailing bytes", ErrMalformedMessage, len(rem))
-		}
-		return &ParameterStatus{Name: name, Value: val}, nil
-	case TagParseComplete:
-		return expectEmptyBackend(payload, "ParseComplete", &ParseComplete{})
-	case TagPortalSuspended:
-		return expectEmptyBackend(payload, "PortalSuspended", &PortalSuspended{})
-	case TagReadyForQuery:
-		if len(payload) != 1 {
-			return nil, fmt.Errorf("%w: ReadyForQuery length %d != 1", ErrMalformedMessage, len(payload))
-		}
-		if err := validateTxStatus(payload[0]); err != nil {
-			return nil, err
-		}
-		return &ReadyForQuery{TxStatus: payload[0]}, nil
-	case TagRowDescription:
-		return decodeRowDescription(payload)
-	default:
-		return nil, fmt.Errorf("%w: backend tag %q (0x%02x)", ErrUnknownMessageType, tag, tag)
-	}
-}
-
-func appendAuthFrame(dst []byte, authType int32, build func([]byte) ([]byte, error)) ([]byte, error) {
-	return appendTaggedFrame(dst, TagAuthentication, func(b []byte) ([]byte, error) {
-		b = appendInt32(b, authType)
-		if build != nil {
-			return build(b)
-		}
-		return b, nil
-	})
-}
-
-func decodeAuthentication(payload []byte) (BackendMessage, error) {
-	authType, rem, err := readInt32(payload)
+	out, err := fariwire.TryDecodeBackend(tag, nonNilBytes(payload))
 	if err != nil {
-		return nil, err
+		return nil, wrapFariTrap(err)
 	}
-	switch authType {
-	case AuthOK:
-		return expectEmptyAuth(rem, "AuthenticationOk", &AuthenticationOk{})
-	case AuthKerberosV5:
-		return expectEmptyAuth(rem, "AuthenticationKerberosV5", &AuthenticationKerberosV5{})
-	case AuthCleartextPassword:
-		return expectEmptyAuth(rem, "AuthenticationCleartextPassword", &AuthenticationCleartextPassword{})
-	case AuthMD5Password:
-		if len(rem) != 4 {
-			return nil, fmt.Errorf("%w: AuthenticationMD5Password salt length %d != 4", ErrMalformedMessage, len(rem))
-		}
+	if !out.Ok {
+		return nil, mapFariError(out.ErrCode, out.ErrMsg)
+	}
+	switch out.Msg.Tag {
+	case "BeAuthOk":
+		return &AuthenticationOk{}, nil
+	case "BeAuthKerberosV5":
+		return &AuthenticationKerberosV5{}, nil
+	case "BeAuthCleartext":
+		return &AuthenticationCleartextPassword{}, nil
+	case "BeAuthMD5":
 		var salt [4]byte
-		copy(salt[:], rem)
+		copy(salt[:], out.Msg.BeAuthMD5.Salt)
 		return &AuthenticationMD5Password{Salt: salt}, nil
-	case AuthSCMCredential:
-		return expectEmptyAuth(rem, "AuthenticationSCMCredential", &AuthenticationSCMCredential{})
-	case AuthGSS:
-		return expectEmptyAuth(rem, "AuthenticationGSS", &AuthenticationGSS{})
-	case AuthGSSContinue:
-		return &AuthenticationGSSContinue{Data: copyNonNil(rem)}, nil
-	case AuthSSPI:
-		return expectEmptyAuth(rem, "AuthenticationSSPI", &AuthenticationSSPI{})
-	case AuthSASL:
-		var mechs []string
-		for {
-			if len(rem) == 0 {
-				return nil, fmt.Errorf("%w: AuthenticationSASL missing terminator", ErrMalformedMessage)
-			}
-			if rem[0] == 0 {
-				rem = rem[1:]
-				if len(rem) != 0 {
-					return nil, fmt.Errorf("%w: AuthenticationSASL has %d trailing bytes", ErrMalformedMessage, len(rem))
+	case "BeAuthSCM":
+		return &AuthenticationSCMCredential{}, nil
+	case "BeAuthGSS":
+		return &AuthenticationGSS{}, nil
+	case "BeAuthGSSContinue":
+		return &AuthenticationGSSContinue{Data: nonNilBytes(out.Msg.BeAuthGSSContinue.Data)}, nil
+	case "BeAuthSSPI":
+		return &AuthenticationSSPI{}, nil
+	case "BeAuthSASL":
+		return &AuthenticationSASL{Mechanisms: nilIfEmpty(out.Msg.BeAuthSASL.Mechanisms)}, nil
+	case "BeAuthSASLContinue":
+		return &AuthenticationSASLContinue{Data: nonNilBytes(out.Msg.BeAuthSASLContinue.Data)}, nil
+	case "BeAuthSASLFinal":
+		return &AuthenticationSASLFinal{Data: nonNilBytes(out.Msg.BeAuthSASLFinal.Data)}, nil
+	case "BeBackendKeyData":
+		return &BackendKeyData{
+			PID:       out.Msg.BeBackendKeyData.Pid,
+			SecretKey: out.Msg.BeBackendKeyData.SecretKey,
+		}, nil
+	case "BeBindComplete":
+		return &BindComplete{}, nil
+	case "BeCloseComplete":
+		return &CloseComplete{}, nil
+	case "BeCommandComplete":
+		return &CommandComplete{CommandTag: out.Msg.BeCommandComplete.CommandTag}, nil
+	case "BeCopyInResponse":
+		return &CopyInResponse{
+			OverallFormat: out.Msg.BeCopyInResponse.OverallFormat,
+			ColumnFormats: nilIfEmpty(out.Msg.BeCopyInResponse.ColumnFormats),
+		}, nil
+	case "BeCopyOutResponse":
+		return &CopyOutResponse{
+			OverallFormat: out.Msg.BeCopyOutResponse.OverallFormat,
+			ColumnFormats: nilIfEmpty(out.Msg.BeCopyOutResponse.ColumnFormats),
+		}, nil
+	case "BeCopyBothResponse":
+		return &CopyBothResponse{
+			OverallFormat: out.Msg.BeCopyBothResponse.OverallFormat,
+			ColumnFormats: nilIfEmpty(out.Msg.BeCopyBothResponse.ColumnFormats),
+		}, nil
+	case "BeCopyData":
+		return &CopyData{Data: nonNilBytes(out.Msg.BeCopyData.Data)}, nil
+	case "BeCopyDone":
+		return &CopyDone{}, nil
+	case "BeDataRow":
+		return &DataRow{Values: fromFariOptBytesSlice(out.Msg.BeDataRow.Values)}, nil
+	case "BeEmptyQueryResponse":
+		return &EmptyQueryResponse{}, nil
+	case "BeErrorResponse":
+		return fariToPGError(out.Msg.BeErrorResponse.Diag), nil
+	case "BeNoData":
+		return &NoData{}, nil
+	case "BeNoticeResponse":
+		return (*NoticeResponse)(fariToPGError(out.Msg.BeNoticeResponse.Diag)), nil
+	case "BeNotificationResponse":
+		return &NotificationResponse{
+			PID:     out.Msg.BeNotificationResponse.Pid,
+			Channel: out.Msg.BeNotificationResponse.Channel,
+			Payload: out.Msg.BeNotificationResponse.Payload,
+		}, nil
+	case "BeParameterDescription":
+		return &ParameterDescription{ParameterOIDs: nilIfEmpty(out.Msg.BeParameterDescription.ParamOids)}, nil
+	case "BeParameterStatus":
+		return &ParameterStatus{
+			Name:  out.Msg.BeParameterStatus.Name,
+			Value: out.Msg.BeParameterStatus.Value,
+		}, nil
+	case "BeParseComplete":
+		return &ParseComplete{}, nil
+	case "BePortalSuspended":
+		return &PortalSuspended{}, nil
+	case "BeReadyForQuery":
+		return &ReadyForQuery{TxStatus: out.Msg.BeReadyForQuery.TxStatus}, nil
+	case "BeRowDescription":
+		var fields []FieldDescription
+		if len(out.Msg.BeRowDescription.Fields) > 0 {
+			fields = make([]FieldDescription, len(out.Msg.BeRowDescription.Fields))
+			for i, f := range out.Msg.BeRowDescription.Fields {
+				fields[i] = FieldDescription{
+					Name:         f.Name,
+					TableOID:     f.TableOid,
+					ColumnAttr:   f.ColumnAttr,
+					TypeOID:      f.TypeOid,
+					TypeSize:     f.TypeSize,
+					TypeModifier: f.TypeModifier,
+					Format:       f.Format,
 				}
-				return &AuthenticationSASL{Mechanisms: mechs}, nil
 			}
-			var mech string
-			mech, rem, err = readCString(rem)
-			if err != nil {
-				return nil, err
-			}
-			mechs = append(mechs, mech)
 		}
-	case AuthSASLContinue:
-		return &AuthenticationSASLContinue{Data: copyNonNil(rem)}, nil
-	case AuthSASLFinal:
-		return &AuthenticationSASLFinal{Data: copyNonNil(rem)}, nil
+		return &RowDescription{Fields: fields}, nil
 	default:
-		return nil, fmt.Errorf("%w: auth type %d", ErrUnsupportedAuth, authType)
-	}
-}
-
-func appendCopyResponseFrame(dst []byte, tag byte, overall int8, colFormats []int16) ([]byte, error) {
-	if err := validateFormatCode(int16(overall)); err != nil {
-		return nil, err
-	}
-	if len(colFormats) > math.MaxInt16 {
-		return nil, fmt.Errorf("%w: CopyResponse column count %d exceeds int16", ErrMalformedMessage, len(colFormats))
-	}
-	return appendTaggedFrame(dst, tag, func(b []byte) ([]byte, error) {
-		b = append(b, byte(overall))
-		b = appendInt16(b, int16(len(colFormats)))
-		for _, code := range colFormats {
-			if err := validateFormatCode(code); err != nil {
-				return nil, err
-			}
-			b = appendInt16(b, code)
-		}
-		return b, nil
-	})
-}
-
-func decodeCopyResponseFields(payload []byte) (int8, []int16, error) {
-	if len(payload) < 3 {
-		return 0, nil, fmt.Errorf("%w: CopyResponse truncated", ErrMalformedMessage)
-	}
-	overall := int8(payload[0])
-	if err := validateFormatCode(int16(overall)); err != nil {
-		return 0, nil, err
-	}
-	colCount, rem, _ := readInt16(payload[1:])
-	if colCount < 0 {
-		return 0, nil, fmt.Errorf("%w: CopyResponse negative column count %d", ErrMalformedMessage, colCount)
-	}
-	if len(rem) != int(colCount)*2 {
-		return 0, nil, fmt.Errorf("%w: CopyResponse expected %d format bytes, got %d", ErrMalformedMessage, int(colCount)*2, len(rem))
-	}
-	var cols []int16
-	if colCount > 0 {
-		cols = make([]int16, int(colCount))
-		for i := range cols {
-			code, rest, _ := readInt16(rem)
-			rem = rest
-			if err := validateFormatCode(code); err != nil {
-				return 0, nil, err
-			}
-			cols[i] = code
-		}
-	}
-	return overall, cols, nil
-}
-
-func decodeDataRow(payload []byte) (*DataRow, error) {
-	colCount, rem, err := readInt16(payload)
-	if err != nil {
-		return nil, err
-	}
-	if colCount < 0 {
-		return nil, fmt.Errorf("%w: DataRow negative column count %d", ErrMalformedMessage, colCount)
-	}
-	if int(colCount)*4 > len(rem) {
-		return nil, fmt.Errorf("%w: DataRow column count %d exceeds remaining payload %d", ErrMalformedMessage, colCount, len(rem))
-	}
-	var values [][]byte
-	if colCount > 0 {
-		values = make([][]byte, int(colCount))
-		for i := range values {
-			var n int32
-			n, rem, err = readInt32(rem)
-			if err != nil {
-				return nil, err
-			}
-			if n < -1 {
-				return nil, fmt.Errorf("%w: DataRow column %d invalid length %d", ErrMalformedMessage, i, n)
-			}
-			if n == -1 {
-				values[i] = nil
-				continue
-			}
-			if int(n) > len(rem) {
-				return nil, fmt.Errorf("%w: DataRow column %d length %d exceeds remaining %d", ErrMalformedMessage, i, n, len(rem))
-			}
-			val := make([]byte, int(n))
-			copy(val, rem[:int(n)])
-			values[i] = val
-			rem = rem[int(n):]
-		}
-	}
-	if len(rem) != 0 {
-		return nil, fmt.Errorf("%w: DataRow has %d trailing bytes", ErrMalformedMessage, len(rem))
-	}
-	return &DataRow{Values: values}, nil
-}
-
-func decodeParameterDescription(payload []byte) (*ParameterDescription, error) {
-	count, rem, err := readInt16(payload)
-	if err != nil {
-		return nil, err
-	}
-	if count < 0 {
-		return nil, fmt.Errorf("%w: ParameterDescription negative count %d", ErrMalformedMessage, count)
-	}
-	if len(rem) != int(count)*4 {
-		return nil, fmt.Errorf("%w: ParameterDescription expected %d OID bytes, got %d", ErrMalformedMessage, int(count)*4, len(rem))
-	}
-	var oids []uint32
-	if count > 0 {
-		oids = make([]uint32, int(count))
-		for i := range oids {
-			oids[i], rem, _ = readUint32(rem)
-		}
-	}
-	return &ParameterDescription{ParameterOIDs: oids}, nil
-}
-
-func decodeRowDescription(payload []byte) (*RowDescription, error) {
-	count, rem, err := readInt16(payload)
-	if err != nil {
-		return nil, err
-	}
-	if count < 0 {
-		return nil, fmt.Errorf("%w: RowDescription negative field count %d", ErrMalformedMessage, count)
-	}
-	// Each field is at minimum 1 byte (empty C-string) + 18 bytes of fixed header fields.
-	if int(count)*19 > len(rem) {
-		return nil, fmt.Errorf("%w: RowDescription field count %d exceeds remaining payload %d", ErrMalformedMessage, count, len(rem))
-	}
-	var fields []FieldDescription
-	if count > 0 {
-		fields = make([]FieldDescription, int(count))
-		for i := range fields {
-			var f FieldDescription
-			f.Name, rem, err = readCString(rem)
-			if err != nil {
-				return nil, err
-			}
-			if len(rem) < 18 {
-				return nil, fmt.Errorf("%w: RowDescription field %d truncated", ErrMalformedMessage, i)
-			}
-			f.TableOID, rem, _ = readUint32(rem)
-			f.ColumnAttr, rem, _ = readInt16(rem)
-			f.TypeOID, rem, _ = readUint32(rem)
-			f.TypeSize, rem, _ = readInt16(rem)
-			f.TypeModifier, rem, _ = readInt32(rem)
-			f.Format, rem, _ = readInt16(rem)
-			if err := validateFormatCode(f.Format); err != nil {
-				return nil, err
-			}
-			fields[i] = f
-		}
-	}
-	if len(rem) != 0 {
-		return nil, fmt.Errorf("%w: RowDescription has %d trailing bytes", ErrMalformedMessage, len(rem))
-	}
-	return &RowDescription{Fields: fields}, nil
-}
-
-func expectEmptyBackend(payload []byte, name string, msg BackendMessage) (BackendMessage, error) {
-	if len(payload) != 0 {
-		return nil, fmt.Errorf("%w: %s has %d trailing bytes", ErrMalformedMessage, name, len(payload))
-	}
-	return msg, nil
-}
-
-func expectEmptyAuth(rem []byte, name string, msg BackendMessage) (BackendMessage, error) {
-	if len(rem) != 0 {
-		return nil, fmt.Errorf("%w: %s has %d trailing bytes", ErrMalformedMessage, name, len(rem))
-	}
-	return msg, nil
-}
-
-func copyNonNil(b []byte) []byte {
-	cp := make([]byte, len(b))
-	copy(cp, b)
-	return cp
-}
-
-func validateTxStatus(status byte) error {
-	switch status {
-	case TxIdle, TxInTransaction, TxFailed:
-		return nil
-	default:
-		return fmt.Errorf("%w: invalid ReadyForQuery status %q (0x%02x)", ErrMalformedMessage, status, status)
+		return nil, fmt.Errorf("%w: unexpected decoded backend variant %q", ErrMalformedMessage, out.Msg.Tag)
 	}
 }
