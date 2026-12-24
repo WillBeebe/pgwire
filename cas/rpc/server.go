@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/WillBeebe/pgwire/cas"
+	"github.com/WillBeebe/pgwire/cas/internal/faricas"
 )
 
 // ServerOption configures a Server.
@@ -297,14 +298,8 @@ func (sc *serverConn) serve() {
 func (sc *serverConn) newRequestContext(deadlineNs int64) (context.Context, context.CancelFunc) {
 	base := sc.server.baseCtx
 	var cancelTimeout context.CancelFunc
-	if deadlineNs > 0 {
-		d := time.Duration(deadlineNs)
-		if sc.server.handlerTimeout > 0 && sc.server.handlerTimeout < d {
-			d = sc.server.handlerTimeout
-		}
-		base, cancelTimeout = context.WithTimeout(base, d)
-	} else if sc.server.handlerTimeout > 0 {
-		base, cancelTimeout = context.WithTimeout(base, sc.server.handlerTimeout)
+	if eff := faricas.RpcEffectiveTimeoutNs(deadlineNs, int64(sc.server.handlerTimeout)); eff > 0 {
+		base, cancelTimeout = context.WithTimeout(base, time.Duration(eff))
 	}
 	reqCtx, cancel := context.WithCancel(base)
 	return reqCtx, func() {

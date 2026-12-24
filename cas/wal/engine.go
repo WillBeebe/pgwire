@@ -15,6 +15,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/WillBeebe/pgwire/cas/internal/faricas"
 )
 
 const compactTmpPrefix = ".wal-compact-"
@@ -212,51 +214,59 @@ func (e *Engine) CompareAndSwap(ctx context.Context, req CASRequest) (Entry, err
 	}
 
 	lease, hasLease := e.leases[req.Key]
-	if err := e.checkFenceLocked(req, lease, hasLease); err != nil {
-		return Entry{}, err
-	}
-
 	cur, exists := e.entries[req.Key]
-	var curVer uint64
-	if exists {
-		curVer = cur.Version
+	now := e.now().UTC()
+	var expSec, expNsec int64
+	if hasLease && !lease.ExpiresAt.IsZero() {
+		exp := lease.ExpiresAt.UTC()
+		expSec = exp.Unix()
+		expNsec = int64(exp.Nanosecond())
 	}
-	if req.Delete && !exists {
-		if req.ExpectedVersion != 0 {
-			return Entry{}, fmt.Errorf("%w: key %q does not exist (expected version %d)", ErrCASConflict, req.Key, req.ExpectedVersion)
-		}
-		return Entry{}, ErrNotFound
+	casIn := faricas.WalEngineCasIn{
+		KeyEmpty:        req.Key == "",
+		ExpectedVersion: req.ExpectedVersion,
+		ReqDelete:       req.Delete,
+		ReqEpoch:        req.Epoch,
+		ReqOwner:        []byte(req.Owner),
+		ReqToken:        []byte(req.Token),
+		HasEntry:        exists,
+		CurrVersion:     cur.Version,
+		HasLease:        hasLease,
+		LeaseEpoch:      lease.Epoch,
+		LeaseOwner:      []byte(lease.Owner),
+		LeaseToken:      []byte(lease.Token),
+		LeaseHasExpiry:  hasLease && !lease.ExpiresAt.IsZero(),
+		NowSec:          now.Unix(),
+		NowNsec:         int64(now.Nanosecond()),
+		ExpSec:          expSec,
+		ExpNsec:         expNsec,
+		CurrSeq:         e.seq,
+		ValIsNil:        req.Value == nil,
 	}
-	if req.ExpectedVersion != curVer {
-		return Entry{}, fmt.Errorf("%w: key %q expected version %d, got %d", ErrCASConflict, req.Key, req.ExpectedVersion, curVer)
+	out, err := faricas.TryEvalWalEngineCas(casIn)
+	if err != nil {
+		return Entry{}, fmt.Errorf("%w: %v", ErrInvalidRequest, err)
+	}
+	if !out.Ok {
+		return Entry{}, mapEngineErrCode(out.ErrCode)
 	}
 
-	nextSeq := e.seq + 1
+	nextSeq := out.NextSeq
 	owner := req.Owner
-	if owner == "" && hasLease {
+	if out.UseLeaseOwner {
 		owner = lease.Owner
 	}
 	token := req.Token
-	if token == "" && hasLease {
+	if out.UseLeaseToken {
 		token = lease.Token
 	}
 
-	var op recordOp
-	var nextVer uint64
-	var flags uint8
+	op := recordOp(out.Op)
+	nextVer := out.NextVersion
+	flags := out.Flags
 	var val []byte
-	if req.Delete {
-		op = opCASDelete
-		nextVer = 0
-		flags = flagNilValue
-	} else {
-		op = opCASPut
-		nextVer = curVer + 1
-		if req.Value == nil {
-			flags = flagNilValue
-		} else {
-			val = slices.Clone(req.Value)
-		}
+	if !req.Delete && req.Value != nil {
+		val = slices.Clone(req.Value)
 	}
 
 	rec := frameRecord{
@@ -319,19 +329,22 @@ func (e *Engine) FenceLease(ctx context.Context, req FenceRequest) (Lease, error
 	}
 
 	curLease, exists := e.leases[req.Key]
-	var curEpoch uint64
-	if exists {
-		curEpoch = curLease.Epoch
-	}
-	if req.CheckEpoch && req.ExpectedEpoch != curEpoch {
-		return Lease{}, fmt.Errorf("%w: %w: expected epoch %d, got %d", ErrFenced, ErrCASConflict, req.ExpectedEpoch, curEpoch)
+	fout := faricas.EvalWalEngineFence(faricas.WalEngineFenceIn{
+		KeyEmpty:      req.Key == "",
+		TtlNs:         int64(req.TTL),
+		CheckEpoch:    req.CheckEpoch,
+		ExpectedEpoch: req.ExpectedEpoch,
+		MinEpoch:      req.MinEpoch,
+		HasLease:      exists,
+		CurrEpoch:     curLease.Epoch,
+		CurrSeq:       e.seq,
+	})
+	if !fout.Ok {
+		return Lease{}, mapEngineErrCode(fout.ErrCode)
 	}
 
-	nextSeq := e.seq + 1
-	nextEpoch := curEpoch + 1
-	if req.MinEpoch > nextEpoch {
-		nextEpoch = req.MinEpoch
-	}
+	nextSeq := fout.NextSeq
+	nextEpoch := fout.NextEpoch
 
 	token := req.Token
 	if token == "" {
@@ -480,26 +493,27 @@ func (e *Engine) Close() error {
 	return closeErr
 }
 
-func (e *Engine) checkFenceLocked(req CASRequest, lease Lease, hasLease bool) error {
-	if !hasLease || lease.Epoch == 0 {
-		if req.Epoch != 0 {
-			return fmt.Errorf("%w: key %q has no active epoch (got %d)", ErrFenced, req.Key, req.Epoch)
-		}
-		return nil
-	}
-	if req.Epoch != lease.Epoch {
-		return fmt.Errorf("%w: key %q requires epoch %d, got %d", ErrFenced, req.Key, lease.Epoch, req.Epoch)
-	}
-	if req.Owner != "" && lease.Owner != "" && req.Owner != lease.Owner {
-		return fmt.Errorf("%w: key %q owned by %q, got %q", ErrFenced, req.Key, lease.Owner, req.Owner)
-	}
-	if req.Token != "" && lease.Token != "" && req.Token != lease.Token {
-		return fmt.Errorf("%w: key %q token mismatch", ErrFenced, req.Key)
-	}
-	if !lease.ExpiresAt.IsZero() && e.now().UTC().After(lease.ExpiresAt) {
+func mapEngineErrCode(code int64) error {
+	switch code {
+	case 1:
+		return ErrNotFound
+	case 2:
+		return ErrCASConflict
+	case 3:
+		return ErrFenced
+	case 4:
+		return ErrLeaseExpired
+	case 7:
+		return ErrInvalidKey
+	case 8:
+		return ErrInvalidRequest
+	case 9:
+		return fmt.Errorf("%w: %w", ErrFenced, ErrCASConflict)
+	case 10:
 		return fmt.Errorf("%w: %w", ErrFenced, ErrLeaseExpired)
+	default:
+		return ErrInvalidRequest
 	}
-	return nil
 }
 
 func (e *Engine) appendFrameLocked(rec frameRecord) error {
@@ -561,16 +575,14 @@ func (e *Engine) replayLocked() error {
 }
 
 func (e *Engine) applyFrameLocked(rec frameRecord, offset int64) error {
-	if rec.Seq == 0 || rec.Seq <= e.seq {
-		return fmt.Errorf("%w: non-monotonic seq %d after %d at offset %d", ErrCorruptLog, rec.Seq, e.seq, offset)
+	valOut := faricas.ValidateWalReplayRecord(uint8(rec.Op), e.seq, rec.Seq, rec.Epoch, rec.EntryVersion, uint64(len(rec.Key)))
+	if !valOut.Ok {
+		return fmt.Errorf("%w: %s at offset %d", ErrCorruptLog, valOut.ErrKind, offset)
 	}
 	key := string(rec.Key)
 
 	switch rec.Op {
 	case opCASPut:
-		if key == "" || rec.EntryVersion == 0 {
-			return fmt.Errorf("%w: invalid CAS put record at offset %d", ErrCorruptLog, offset)
-		}
 		e.entries[key] = Entry{
 			Key:     key,
 			Value:   rec.Value,
@@ -581,14 +593,8 @@ func (e *Engine) applyFrameLocked(rec frameRecord, offset int64) error {
 			Seq:     rec.Seq,
 		}
 	case opCASDelete:
-		if key == "" {
-			return fmt.Errorf("%w: invalid CAS delete record at offset %d", ErrCorruptLog, offset)
-		}
 		delete(e.entries, key)
 	case opFence:
-		if key == "" || rec.Epoch == 0 {
-			return fmt.Errorf("%w: invalid fence record at offset %d", ErrCorruptLog, offset)
-		}
 		var expiresAt time.Time
 		if rec.ExpiresAt > 0 {
 			expiresAt = time.Unix(0, rec.ExpiresAt).UTC()
@@ -603,8 +609,6 @@ func (e *Engine) applyFrameLocked(rec frameRecord, offset int64) error {
 		}
 	case opCheckpoint:
 		// Checkpoint barrier advances e.seq without modifying entries or leases.
-	default:
-		return fmt.Errorf("%w: unexpected op %d at offset %d", ErrCorruptLog, rec.Op, offset)
 	}
 
 	e.seq = rec.Seq

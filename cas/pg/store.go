@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/WillBeebe/pgwire/cas"
+	"github.com/WillBeebe/pgwire/cas/internal/faricas"
 	"github.com/WillBeebe/pgwire/oids"
 	"github.com/WillBeebe/pgwire/wire"
 )
@@ -58,10 +59,14 @@ func Open(ctx context.Context, cfg Config) (*Store, error) {
 		return nil, err
 	}
 
-	tableIdent, err := quoteTableIdent(cfg.Table)
+	identOut, err := faricas.TryPgQuoteTableIdent([]byte(cfg.Table))
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("pg: invalid table name: %w", err)
 	}
+	if !identOut.Ok {
+		return nil, errors.New(identOut.ErrMsg)
+	}
+	tableIdent := identOut.Ident
 
 	pool, err := newConnPool(cfg)
 	if err != nil {
@@ -77,14 +82,20 @@ func Open(ctx context.Context, cfg Config) (*Store, error) {
 	}
 	pool.release(c, false)
 
+	sqls, err := faricas.TryPgBuildSqls(tableIdent)
+	if err != nil {
+		_ = pool.close()
+		return nil, fmt.Errorf("pg: build sql: %w", err)
+	}
+
 	return &Store{
 		pool:           pool,
 		tableIdent:     tableIdent,
-		ddlSQL:         buildDDLSQL(tableIdent),
-		getSQL:         buildGetSQL(tableIdent),
-		batchGetPrefix: "SELECT key, value, version, epoch, updated_at FROM " + tableIdent + " WHERE present = TRUE AND key IN (",
-		casSQL:         buildCASSQL(tableIdent),
-		fenceSQL:       buildFenceSQL(tableIdent),
+		ddlSQL:         sqls.DdlSql,
+		getSQL:         sqls.GetSql,
+		batchGetPrefix: sqls.BatchGetPrefix,
+		casSQL:         sqls.CasSql,
+		fenceSQL:       sqls.FenceSql,
 	}, nil
 }
 
@@ -176,7 +187,7 @@ func (s *Store) BatchGet(ctx context.Context, keys []string) (map[string]cas.Ent
 		seen[k] = struct{}{}
 		uniqueKeys = append(uniqueKeys, k)
 	}
-	if len(uniqueKeys) > math.MaxInt16 {
+	if !faricas.PgCheckBatchUniqueCount(int64(len(uniqueKeys))) {
 		return nil, fmt.Errorf("pg: BatchGet unique key count %d exceeds wire int16 limit %d", len(uniqueKeys), math.MaxInt16)
 	}
 
@@ -235,17 +246,17 @@ func (s *Store) CompareAndSwap(ctx context.Context, req cas.CASRequest) (cas.Ent
 	if s.pool.isClosed() {
 		return cas.Entry{}, cas.ErrClosed
 	}
-	if err := cas.ValidateKey(req.Key); err != nil {
-		return cas.Entry{}, err
+	casChk, err := faricas.TryPgEvalCasRequest([]byte(req.Key), req.ExpectedVersion, req.FenceEpoch)
+	if err != nil {
+		return cas.Entry{}, cas.ErrInvalidKey
 	}
-	if req.FenceEpoch > math.MaxInt64 {
-		return cas.Entry{}, fmt.Errorf("%w: fence epoch %d exceeds int64 max", cas.ErrFenced, req.FenceEpoch)
+	if !casChk.Ok {
+		if casChk.ErrCode == 3 {
+			return cas.Entry{}, fmt.Errorf("%w: fence epoch %d exceeds int64 max", cas.ErrFenced, req.FenceEpoch)
+		}
+		return cas.Entry{}, cas.ErrInvalidKey
 	}
-
-	expectedVerParam := int64(-1)
-	if req.ExpectedVersion <= math.MaxInt64 {
-		expectedVerParam = int64(req.ExpectedVersion)
-	}
+	expectedVerParam := casChk.ExpectedVerParam
 
 	keyBytes, err := oids.EncodeText(req.Key, oids.FormatBinary)
 	if err != nil {
@@ -293,14 +304,18 @@ func (s *Store) CompareAndSwap(ctx context.Context, req cas.CASRequest) (cas.Ent
 		return cas.Entry{}, fmt.Errorf("pg: decode CompareAndSwap status: %w", err)
 	}
 
-	switch status {
-	case "ok":
+	statusCode, err := faricas.TryPgMapCasStatus([]byte(status))
+	if err != nil {
+		return cas.Entry{}, fmt.Errorf("pg: unexpected CompareAndSwap status %q", status)
+	}
+	switch statusCode {
+	case 0:
 		return decodeEntryCols(row[1:], tailFormats(res.colFormats, 1))
-	case "fenced":
+	case 3:
 		return cas.Entry{}, cas.ErrFenced
-	case "invalid_lease":
+	case 5:
 		return cas.Entry{}, cas.ErrInvalidLease
-	case "cas_mismatch":
+	case 2:
 		return cas.Entry{}, cas.ErrCASMismatch
 	default:
 		return cas.Entry{}, fmt.Errorf("pg: unexpected CompareAndSwap status %q", status)
@@ -317,11 +332,19 @@ func (s *Store) FenceLease(ctx context.Context, req cas.FenceRequest) (cas.Lease
 	if s.pool.isClosed() {
 		return cas.Lease{}, cas.ErrClosed
 	}
-	if err := cas.ValidateFenceRequest(req); err != nil {
-		return cas.Lease{}, err
+	fenceChk, err := faricas.TryPgEvalFenceRequest([]byte(req.Key), []byte(req.Owner), req.MinEpoch, int64(req.TTL))
+	if err != nil {
+		return cas.Lease{}, cas.ErrInvalidKey
 	}
-	if req.MinEpoch > math.MaxInt64 {
-		return cas.Lease{}, fmt.Errorf("%w: min epoch %d exceeds int64 max", cas.ErrFenced, req.MinEpoch)
+	if !fenceChk.Ok {
+		switch fenceChk.ErrCode {
+		case 4:
+			return cas.Lease{}, cas.ErrInvalidKey
+		case 3:
+			return cas.Lease{}, fmt.Errorf("%w: min epoch %d exceeds int64 max", cas.ErrFenced, req.MinEpoch)
+		default:
+			return cas.Lease{}, cas.ErrInvalidLease
+		}
 	}
 
 	token, err := generateToken()
@@ -329,10 +352,7 @@ func (s *Store) FenceLease(ctx context.Context, req cas.FenceRequest) (cas.Lease
 		return cas.Lease{}, err
 	}
 
-	ttlMicros := req.TTL.Microseconds()
-	if ttlMicros < 1 {
-		ttlMicros = 1
-	}
+	ttlMicros := fenceChk.TtlMicros
 
 	keyBytes, err := oids.EncodeText(req.Key, oids.FormatBinary)
 	if err != nil {
@@ -377,8 +397,8 @@ func (s *Store) FenceLease(ctx context.Context, req cas.FenceRequest) (cas.Lease
 }
 
 func decodeEntryCols(row [][]byte, colFormats []oids.Format) (cas.Entry, error) {
-	if len(row) != 5 {
-		return cas.Entry{}, fmt.Errorf("pg: expected 5 entry columns, got %d", len(row))
+	if chk := faricas.PgValidateEntryCols(int64(len(row)), 0, 0); !chk.Ok {
+		return cas.Entry{}, fmt.Errorf("pg: %s (%d)", chk.ErrMsg, len(row))
 	}
 	key, err := oids.DecodeText(row[0], colFormat(colFormats, 0))
 	if err != nil {
@@ -395,15 +415,12 @@ func decodeEntryCols(row [][]byte, colFormats []oids.Format) (cas.Entry, error) 
 	if err != nil {
 		return cas.Entry{}, fmt.Errorf("pg: decode version: %w", err)
 	}
-	if ver < 0 {
-		return cas.Entry{}, fmt.Errorf("pg: negative version %d", ver)
-	}
 	epoch, err := oids.DecodeInt8(row[3], colFormat(colFormats, 3))
 	if err != nil {
 		return cas.Entry{}, fmt.Errorf("pg: decode epoch: %w", err)
 	}
-	if epoch < 0 {
-		return cas.Entry{}, fmt.Errorf("pg: negative epoch %d", epoch)
+	if chk := faricas.PgValidateEntryCols(5, ver, epoch); !chk.Ok {
+		return cas.Entry{}, fmt.Errorf("pg: %s", chk.ErrMsg)
 	}
 	updatedAt, err := oids.DecodeTimestamptz(row[4], colFormat(colFormats, 4))
 	if err != nil {
@@ -419,8 +436,8 @@ func decodeEntryCols(row [][]byte, colFormats []oids.Format) (cas.Entry, error) 
 }
 
 func decodeLeaseCols(row [][]byte, colFormats []oids.Format) (cas.Lease, error) {
-	if len(row) != 5 {
-		return cas.Lease{}, fmt.Errorf("pg: expected 5 lease columns, got %d", len(row))
+	if chk := faricas.PgValidateLeaseCols(int64(len(row)), 1); !chk.Ok {
+		return cas.Lease{}, fmt.Errorf("pg: %s (%d)", chk.ErrMsg, len(row))
 	}
 	key, err := oids.DecodeText(row[0], colFormat(colFormats, 0))
 	if err != nil {
@@ -434,8 +451,8 @@ func decodeLeaseCols(row [][]byte, colFormats []oids.Format) (cas.Lease, error) 
 	if err != nil {
 		return cas.Lease{}, fmt.Errorf("pg: decode lease epoch: %w", err)
 	}
-	if epoch < 1 {
-		return cas.Lease{}, fmt.Errorf("pg: invalid lease epoch %d", epoch)
+	if chk := faricas.PgValidateLeaseCols(5, epoch); !chk.Ok {
+		return cas.Lease{}, fmt.Errorf("pg: %s %d", chk.ErrMsg, epoch)
 	}
 	token, err := oids.DecodeText(row[3], colFormat(colFormats, 3))
 	if err != nil {
@@ -466,145 +483,6 @@ func tailFormats(formats []oids.Format, offset int) []oids.Format {
 		return nil
 	}
 	return formats[offset:]
-}
-
-func quoteTableIdent(table string) (string, error) {
-	if table == "" {
-		table = defaultTableName
-	}
-	if strings.IndexByte(table, 0) >= 0 {
-		return "", errors.New("pg: table name contains NUL byte")
-	}
-	parts := strings.Split(table, ".")
-	if len(parts) > 2 {
-		return "", fmt.Errorf("pg: invalid table name %q", table)
-	}
-	quoted := make([]string, len(parts))
-	for i, part := range parts {
-		if part == "" {
-			return "", fmt.Errorf("pg: invalid empty identifier in table name %q", table)
-		}
-		quoted[i] = `"` + strings.ReplaceAll(part, `"`, `""`) + `"`
-	}
-	return strings.Join(quoted, "."), nil
-}
-
-func buildDDLSQL(tableIdent string) string {
-	return fmt.Sprintf(`CREATE TABLE IF NOT EXISTS %s (
-    key         TEXT PRIMARY KEY,
-    present     BOOLEAN NOT NULL DEFAULT FALSE,
-    value       BYTEA,
-    version     BIGINT NOT NULL DEFAULT 0,
-    epoch       BIGINT NOT NULL DEFAULT 0,
-    updated_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    lease_owner TEXT,
-    lease_token TEXT,
-    lease_exp   TIMESTAMPTZ
-)`, tableIdent)
-}
-
-func buildGetSQL(tableIdent string) string {
-	return fmt.Sprintf(
-		`SELECT key, value, version, epoch, updated_at FROM %s WHERE key = $1 AND present = TRUE`,
-		tableIdent,
-	)
-}
-
-func buildCASSQL(tableIdent string) string {
-	return fmt.Sprintf(`WITH
-cur AS (
-    SELECT key, present, version, epoch, updated_at, lease_token, lease_exp
-    FROM %s
-    WHERE key = $1
-    FOR UPDATE
-),
-chk AS (
-    SELECT
-        CASE
-            WHEN $5 > 0 AND $5 < cur.epoch THEN 'fenced'
-            WHEN $5 = 0 AND $4 = '' AND cur.epoch > 0 THEN 'fenced'
-            WHEN cur.lease_token IS NOT NULL AND ($4 = '' OR $4 <> cur.lease_token) THEN 'invalid_lease'
-            WHEN cur.lease_token IS NOT NULL AND clock_timestamp() >= cur.lease_exp THEN 'invalid_lease'
-            WHEN cur.lease_token IS NOT NULL AND $5 > 0 AND $5 <> cur.epoch THEN 'invalid_lease'
-            WHEN cur.lease_token IS NULL AND $4 <> '' THEN 'invalid_lease'
-            WHEN (CASE WHEN cur.present THEN cur.version ELSE 0::bigint END) <> $3 THEN 'cas_mismatch'
-            WHEN cur.present AND cur.version >= 9223372036854775807 THEN 'cas_mismatch'
-            ELSE 'ok'
-        END AS status,
-        CASE
-            WHEN cur.lease_token IS NOT NULL THEN cur.epoch
-            WHEN $5 > 0 THEN $5
-            ELSE cur.epoch
-        END AS next_epoch,
-        CASE WHEN cur.present THEN cur.version ELSE 0::bigint END AS curr_ver,
-        cur.updated_at AS prev_updated_at
-    FROM cur
-),
-upd AS (
-    UPDATE %s
-    SET
-        present    = TRUE,
-        value      = $2,
-        version    = chk.curr_ver + 1,
-        epoch      = chk.next_epoch,
-        updated_at = GREATEST(clock_timestamp(), chk.prev_updated_at)
-    FROM chk
-    WHERE %s.key = $1
-      AND chk.status = 'ok'
-    RETURNING %s.key, %s.value, %s.version, %s.epoch, %s.updated_at
-),
-ins AS (
-    INSERT INTO %s (key, present, value, version, epoch, updated_at)
-    SELECT $1, TRUE, $2, 1, $5, clock_timestamp()
-    WHERE NOT EXISTS (SELECT 1 FROM cur)
-      AND $4 = ''
-      AND $3 = 0
-    ON CONFLICT (key) DO NOTHING
-    RETURNING key, value, version, epoch, updated_at
-)
-SELECT 'ok'::text AS status, key, value, version, epoch, updated_at FROM upd
-UNION ALL
-SELECT 'ok'::text AS status, key, value, version, epoch, updated_at FROM ins
-UNION ALL
-SELECT chk.status, NULL::text, NULL::bytea, NULL::bigint, NULL::bigint, NULL::timestamptz
-FROM chk
-WHERE chk.status <> 'ok'
-UNION ALL
-SELECT
-    CASE
-        WHEN $4 <> '' THEN 'invalid_lease'
-        ELSE 'cas_mismatch'
-    END AS status,
-    NULL::text, NULL::bytea, NULL::bigint, NULL::bigint, NULL::timestamptz
-WHERE NOT EXISTS (SELECT 1 FROM cur)
-  AND NOT EXISTS (SELECT 1 FROM ins)`,
-		tableIdent, tableIdent, tableIdent, tableIdent, tableIdent, tableIdent, tableIdent, tableIdent, tableIdent,
-	)
-}
-
-func buildFenceSQL(tableIdent string) string {
-	return fmt.Sprintf(`INSERT INTO %s (key, present, value, version, epoch, updated_at, lease_owner, lease_token, lease_exp)
-VALUES (
-    $1,
-    FALSE,
-    NULL,
-    0,
-    GREATEST(1::bigint, $4::bigint),
-    clock_timestamp(),
-    $2,
-    $3,
-    clock_timestamp() + ($5::bigint * INTERVAL '1 microsecond')
-)
-ON CONFLICT (key) DO UPDATE
-SET
-    epoch       = GREATEST(%s.epoch + 1, $4::bigint),
-    lease_owner = EXCLUDED.lease_owner,
-    lease_token = EXCLUDED.lease_token,
-    lease_exp   = EXCLUDED.lease_exp
-WHERE %s.epoch < 9223372036854775807
-RETURNING key, lease_owner, epoch, lease_token, lease_exp`,
-		tableIdent, tableIdent, tableIdent,
-	)
 }
 
 func normalizeCtx(ctx context.Context) context.Context {

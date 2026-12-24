@@ -4,11 +4,11 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"math"
 	"sync"
 	"time"
 
 	"github.com/WillBeebe/pgwire/cas"
+	"github.com/WillBeebe/pgwire/cas/internal/faricas"
 )
 
 var _ cas.Store = (*MemStore)(nil)
@@ -131,34 +131,41 @@ func (s *MemStore) CompareAndSwap(ctx context.Context, req cas.CASRequest) (cas.
 	if s.closed {
 		return cas.Entry{}, cas.ErrClosed
 	}
-	if err := cas.ValidateKey(req.Key); err != nil {
-		return cas.Entry{}, err
-	}
 
 	now := s.now().UTC()
 	rec := s.records[req.Key]
 
-	var keyEpoch uint64
-	var lease *cas.Lease
-	var currVersion uint64
+	fReq := faricas.CasTransitionReq{
+		Key:             []byte(req.Key),
+		ExpectedVersion: req.ExpectedVersion,
+		ReqFenceEpoch:   req.FenceEpoch,
+		ReqLeaseToken:   []byte(req.LeaseToken),
+		NowSec:          now.Unix(),
+		NowNsec:         int64(now.Nanosecond()),
+	}
 	if rec != nil {
-		keyEpoch = rec.epoch
-		lease = rec.lease
+		fReq.HasEntry = rec.present
+		fReq.EntryEpoch = rec.epoch
 		if rec.present {
-			currVersion = rec.entry.Version
+			fReq.CurrVersion = rec.entry.Version
+		}
+		if rec.lease != nil {
+			fReq.HasLease = true
+			fReq.LeaseEpoch = rec.lease.Epoch
+			fReq.LeaseToken = []byte(rec.lease.Token)
+			fReq.LeaseHasExpiry = true
+			exp := rec.lease.ExpiresAt.UTC()
+			fReq.ExpSec = exp.Unix()
+			fReq.ExpNsec = int64(exp.Nanosecond())
 		}
 	}
 
-	effectiveEpoch, err := validateFenceAndLease(req, keyEpoch, lease, now)
+	out, err := faricas.TryEvalCasTransition(fReq)
 	if err != nil {
-		return cas.Entry{}, err
+		return cas.Entry{}, cas.ErrInvalidKey
 	}
-
-	if currVersion != req.ExpectedVersion {
-		return cas.Entry{}, cas.ErrCASMismatch
-	}
-	if currVersion == math.MaxUint64 {
-		return cas.Entry{}, cas.ErrCASMismatch
+	if !out.Ok {
+		return cas.Entry{}, mapCasErrCode(out.ErrCode)
 	}
 
 	if rec == nil {
@@ -167,12 +174,12 @@ func (s *MemStore) CompareAndSwap(ctx context.Context, req cas.CASRequest) (cas.
 	}
 
 	rec.present = true
-	rec.epoch = effectiveEpoch
+	rec.epoch = out.NextEpoch
 	rec.entry = cas.Entry{
 		Key:       req.Key,
 		Value:     cas.CloneBytes(req.Value),
-		Version:   currVersion + 1,
-		Epoch:     effectiveEpoch,
+		Version:   out.NextVersion,
+		Epoch:     out.NextEpoch,
 		UpdatedAt: now,
 	}
 	return rec.entry.Clone(), nil
@@ -191,22 +198,29 @@ func (s *MemStore) FenceLease(ctx context.Context, req cas.FenceRequest) (cas.Le
 	if s.closed {
 		return cas.Lease{}, cas.ErrClosed
 	}
-	if err := cas.ValidateFenceRequest(req); err != nil {
-		return cas.Lease{}, err
-	}
 
 	rec := s.records[req.Key]
-	var currEpoch uint64
-	if rec != nil {
-		currEpoch = rec.epoch
+	fReq := faricas.FenceTransitionReq{
+		Key:      []byte(req.Key),
+		Owner:    []byte(req.Owner),
+		TtlNs:    int64(req.TTL),
+		MinEpoch: req.MinEpoch,
 	}
-	if currEpoch == math.MaxUint64 {
-		return cas.Lease{}, cas.ErrFenced
+	if rec != nil {
+		fReq.HasEntry = rec.present || rec.epoch > 0
+		fReq.EntryEpoch = rec.epoch
+		if rec.lease != nil {
+			fReq.HasLease = true
+			fReq.LeaseEpoch = rec.lease.Epoch
+		}
 	}
 
-	nextEpoch := currEpoch + 1
-	if req.MinEpoch > nextEpoch {
-		nextEpoch = req.MinEpoch
+	out, err := faricas.TryEvalFenceLeaseTransition(fReq)
+	if err != nil {
+		return cas.Lease{}, cas.ErrInvalidKey
+	}
+	if !out.Ok {
+		return cas.Lease{}, mapCasErrCode(out.ErrCode)
 	}
 
 	token, err := generateToken()
@@ -218,7 +232,7 @@ func (s *MemStore) FenceLease(ctx context.Context, req cas.FenceRequest) (cas.Le
 	lease := cas.Lease{
 		Key:       req.Key,
 		Owner:     req.Owner,
-		Epoch:     nextEpoch,
+		Epoch:     out.NextEpoch,
 		Token:     token,
 		ExpiresAt: now.Add(req.TTL),
 	}
@@ -227,44 +241,33 @@ func (s *MemStore) FenceLease(ctx context.Context, req cas.FenceRequest) (cas.Le
 		rec = &record{}
 		s.records[req.Key] = rec
 	}
-	rec.epoch = nextEpoch
+	rec.epoch = out.NextEpoch
 	leaseCopy := lease
 	rec.lease = &leaseCopy
 	if rec.present {
-		rec.entry.Epoch = nextEpoch
+		rec.entry.Epoch = out.NextEpoch
 	}
 
 	return lease, nil
 }
 
-func validateFenceAndLease(req cas.CASRequest, keyEpoch uint64, lease *cas.Lease, now time.Time) (uint64, error) {
-	if req.FenceEpoch > 0 && req.FenceEpoch < keyEpoch {
-		return 0, cas.ErrFenced
+func mapCasErrCode(code int64) error {
+	switch code {
+	case 1:
+		return cas.ErrNotFound
+	case 2:
+		return cas.ErrCASMismatch
+	case 3:
+		return cas.ErrFenced
+	case 4:
+		return cas.ErrInvalidKey
+	case 5:
+		return cas.ErrInvalidLease
+	case 6:
+		return cas.ErrClosed
+	default:
+		return cas.ErrCASMismatch
 	}
-	if req.FenceEpoch == 0 && req.LeaseToken == "" && keyEpoch > 0 {
-		return 0, cas.ErrFenced
-	}
-
-	if lease != nil {
-		if req.LeaseToken == "" || req.LeaseToken != lease.Token {
-			return 0, cas.ErrInvalidLease
-		}
-		if !now.Before(lease.ExpiresAt) {
-			return 0, cas.ErrInvalidLease
-		}
-		if req.FenceEpoch > 0 && req.FenceEpoch != lease.Epoch {
-			return 0, cas.ErrInvalidLease
-		}
-		return lease.Epoch, nil
-	}
-
-	if req.LeaseToken != "" {
-		return 0, cas.ErrInvalidLease
-	}
-	if req.FenceEpoch > 0 {
-		return req.FenceEpoch, nil
-	}
-	return keyEpoch, nil
 }
 
 func checkCtx(ctx context.Context) error {

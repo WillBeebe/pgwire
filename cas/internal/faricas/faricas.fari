@@ -1,0 +1,1701 @@
+fari 5
+
+export application faricas
+
+profile
+    name "pgwire_cas"
+    max_loop_steps 134217728
+    max_alloc_bytes 268435456
+    max_call_depth 32
+end
+
+# ---------------------------------------------------------------------------
+# Exported Records
+# ---------------------------------------------------------------------------
+
+export record CasTransitionReq
+    key: Bytes<0, 67108864>
+    expected_version: UInt64
+    req_fence_epoch: UInt64
+    req_lease_token: Bytes<0, 67108864>
+    has_entry: Bool
+    curr_version: UInt64
+    entry_epoch: UInt64
+    has_lease: Bool
+    lease_epoch: UInt64
+    lease_token: Bytes<0, 67108864>
+    lease_has_expiry: Bool
+    now_sec: Int64
+    now_nsec: Int64
+    exp_sec: Int64
+    exp_nsec: Int64
+end
+
+export record CasTransitionOut
+    ok: Bool
+    err_code: Int64
+    next_version: UInt64
+    next_epoch: UInt64
+end
+
+export record FenceTransitionReq
+    key: Bytes<0, 67108864>
+    owner: Bytes<0, 67108864>
+    ttl_ns: Int64
+    min_epoch: UInt64
+    has_entry: Bool
+    entry_epoch: UInt64
+    has_lease: Bool
+    lease_epoch: UInt64
+end
+
+export record FenceTransitionOut
+    ok: Bool
+    err_code: Int64
+    next_epoch: UInt64
+end
+
+export record WalHeaderEncodeIn
+    op: UInt8
+    flags: UInt8
+    seq: UInt64
+    epoch: UInt64
+    entry_version: UInt64
+    expires_at: Int64
+    key_len: UInt64
+    val_len: UInt64
+    owner_len: UInt64
+    token_len: UInt64
+    max_payload: Int64
+end
+
+export record WalHeaderEncodeOut
+    ok: Bool
+    err_msg: Utf8<0, 256>
+    header56: Bytes<0, 56>
+    payload_len: UInt64
+    total_len: UInt64
+end
+
+export record WalHeaderDecodeOut
+    ok: Bool
+    torn_tail: Bool
+    err_kind: Utf8<0, 64>
+    op: UInt8
+    flags: UInt8
+    seq: UInt64
+    epoch: UInt64
+    entry_version: UInt64
+    expires_at: Int64
+    key_len: UInt64
+    val_len: UInt64
+    owner_len: UInt64
+    token_len: UInt64
+    payload_len: UInt64
+    total_len: UInt64
+    want_hdr_crc: UInt32
+end
+
+export record WalReplayValidateOut
+    ok: Bool
+    err_kind: Utf8<0, 64>
+end
+
+export record WalEngineCasIn
+    key_empty: Bool
+    expected_version: UInt64
+    req_delete: Bool
+    req_epoch: UInt64
+    req_owner: Bytes<0, 67108864>
+    req_token: Bytes<0, 67108864>
+    has_entry: Bool
+    curr_version: UInt64
+    has_lease: Bool
+    lease_epoch: UInt64
+    lease_owner: Bytes<0, 67108864>
+    lease_token: Bytes<0, 67108864>
+    lease_has_expiry: Bool
+    now_sec: Int64
+    now_nsec: Int64
+    exp_sec: Int64
+    exp_nsec: Int64
+    curr_seq: UInt64
+    val_is_nil: Bool
+end
+
+export record WalEngineCasOut
+    ok: Bool
+    err_code: Int64
+    op: UInt8
+    flags: UInt8
+    next_seq: UInt64
+    next_version: UInt64
+    use_lease_owner: Bool
+    use_lease_token: Bool
+end
+
+export record WalEngineFenceIn
+    key_empty: Bool
+    ttl_ns: Int64
+    check_epoch: Bool
+    expected_epoch: UInt64
+    min_epoch: UInt64
+    has_lease: Bool
+    curr_epoch: UInt64
+    curr_seq: UInt64
+end
+
+export record WalEngineFenceOut
+    ok: Bool
+    err_code: Int64
+    next_seq: UInt64
+    next_epoch: UInt64
+end
+
+export record RpcHeaderEncodeOut
+    ok: Bool
+    err_kind: Utf8<0, 64>
+    header28: Bytes<0, 28>
+end
+
+export record RpcHeaderDecodeOut
+    ok: Bool
+    err_kind: Utf8<0, 64>
+    op: UInt8
+    flags: UInt8
+    status: UInt8
+    is_response: Bool
+    request_id: UInt64
+    deadline_ns: Int64
+    payload_len: UInt64
+    bad_val: UInt64
+end
+
+export record RpcBytesOut
+    ok: Bool
+    err_msg: Utf8<0, 128>
+    data: Bytes<0, 134217728>
+end
+
+export record RpcBatchHeaderOut
+    ok: Bool
+    err_msg: Utf8<0, 128>
+    count: UInt64
+    next_pos: UInt64
+end
+
+export record RpcBytesAtOut
+    ok: Bool
+    err_msg: Utf8<0, 128>
+    data: Bytes<0, 134217728>
+    next_pos: UInt64
+end
+
+export record RpcCasReqOut
+    ok: Bool
+    err_msg: Utf8<0, 128>
+    key: Bytes<0, 134217728>
+    expected_version: UInt64
+    val_is_nil: Bool
+    val: Bytes<0, 134217728>
+    lease_token: Bytes<0, 134217728>
+    fence_epoch: UInt64
+end
+
+export record RpcFenceReqOut
+    ok: Bool
+    err_msg: Utf8<0, 128>
+    key: Bytes<0, 134217728>
+    owner: Bytes<0, 134217728>
+    min_epoch: UInt64
+    ttl_ns: Int64
+end
+
+export record RpcEntryAtOut
+    ok: Bool
+    err_msg: Utf8<0, 128>
+    key: Bytes<0, 134217728>
+    val_is_nil: Bool
+    val: Bytes<0, 134217728>
+    version: UInt64
+    epoch: UInt64
+    has_time: Bool
+    unix_sec: Int64
+    nsec: Int64
+    next_pos: UInt64
+end
+
+export record RpcLeaseOut
+    ok: Bool
+    err_msg: Utf8<0, 128>
+    key: Bytes<0, 134217728>
+    owner: Bytes<0, 134217728>
+    epoch: UInt64
+    token: Bytes<0, 134217728>
+    has_time: Bool
+    unix_sec: Int64
+    nsec: Int64
+end
+
+export record PgIdentOut
+    ok: Bool
+    err_msg: Utf8<0, 256>
+    ident: Utf8<0, 4096>
+end
+
+export record PgPoolConfigOut
+    ok: Bool
+    err_msg: Utf8<0, 256>
+    max_conns: Int64
+    max_frame_size: Int64
+    ssl_mode: Utf8<0, 32>
+end
+
+export record PgCasReqOut
+    ok: Bool
+    err_code: Int64
+    expected_ver_param: Int64
+end
+
+export record PgFenceReqOut
+    ok: Bool
+    err_code: Int64
+    ttl_micros: Int64
+end
+
+export record PgColsOut
+    ok: Bool
+    err_msg: Utf8<0, 128>
+end
+
+export record PgSqlSetOut
+    ddl_sql: Utf8<0, 8192>
+    get_sql: Utf8<0, 8192>
+    batch_get_prefix: Utf8<0, 8192>
+    cas_sql: Utf8<0, 8192>
+    fence_sql: Utf8<0, 8192>
+end
+
+# ---------------------------------------------------------------------------
+# Bitwise, Endian, & Byte/String Helpers
+# ---------------------------------------------------------------------------
+
+pure fn max_u64() -> UInt64
+    18446744073709551615u64
+end
+
+pure fn max_i64_u64() -> UInt64
+    9223372036854775807u64
+end
+
+pure fn max_u32_u64() -> UInt64
+    4294967295u64
+end
+
+pure fn u64_to_i64_bits(u: UInt64) -> Int64
+    if u <= max_i64_u64() then
+        u as Int64
+    else
+        let low: Int64 = (u & max_i64_u64()) as Int64
+        (-9223372036854775807i64 - 1i64) + low
+    end
+end
+
+pure fn i64_to_u64_bits(i: Int64) -> UInt64
+    if i >= 0i64 then
+        i as UInt64
+    else
+        let mn: Int64 = -9223372036854775807i64 - 1i64
+        let off: UInt64 = (i - mn) as UInt64
+        9223372036854775808u64 + off
+    end
+end
+
+pure fn be_u16(b: Bytes<0, 134217728>, off: UInt64) -> UInt16
+    let b0: UInt64 = b.at(off).unwrap_or(0u8) as UInt64
+    let b1: UInt64 = b.at(off + 1u64).unwrap_or(0u8) as UInt64
+    ((b0 << 8u64) | b1) as UInt16
+end
+
+pure fn be_u32(b: Bytes<0, 134217728>, off: UInt64) -> UInt32
+    let b0: UInt64 = b.at(off).unwrap_or(0u8) as UInt64
+    let b1: UInt64 = b.at(off + 1u64).unwrap_or(0u8) as UInt64
+    let b2: UInt64 = b.at(off + 2u64).unwrap_or(0u8) as UInt64
+    let b3: UInt64 = b.at(off + 3u64).unwrap_or(0u8) as UInt64
+    ((b0 << 24u64) | (b1 << 16u64) | (b2 << 8u64) | b3) as UInt32
+end
+
+pure fn be_u64(b: Bytes<0, 134217728>, off: UInt64) -> UInt64
+    let b0: UInt64 = b.at(off).unwrap_or(0u8) as UInt64
+    let b1: UInt64 = b.at(off + 1u64).unwrap_or(0u8) as UInt64
+    let b2: UInt64 = b.at(off + 2u64).unwrap_or(0u8) as UInt64
+    let b3: UInt64 = b.at(off + 3u64).unwrap_or(0u8) as UInt64
+    let b4: UInt64 = b.at(off + 4u64).unwrap_or(0u8) as UInt64
+    let b5: UInt64 = b.at(off + 5u64).unwrap_or(0u8) as UInt64
+    let b6: UInt64 = b.at(off + 6u64).unwrap_or(0u8) as UInt64
+    let b7: UInt64 = b.at(off + 7u64).unwrap_or(0u8) as UInt64
+    let hi: UInt64 = (b0 << 56u64) | (b1 << 48u64) | (b2 << 40u64) | (b3 << 32u64)
+    let lo: UInt64 = (b4 << 24u64) | (b5 << 16u64) | (b6 << 8u64) | b7
+    hi | lo
+end
+
+pure fn hex_nib(n: UInt64) -> Utf8<0, 2>
+    let digits: Utf8<16, 16> = "0123456789abcdef"
+    let r: Result<Utf8<0, 2>, Unit> = digits.byte_slice(n, n + 1u64)
+    match r
+        Ok(s) -> s
+        Err(_) -> "0"
+    end
+end
+
+pure fn u8_to_hex(v: UInt8) -> Utf8<0, 4>
+    let x: UInt64 = v as UInt64
+    let hi: Utf8<0, 2> = hex_nib((x >> 4u64) & 15u64)
+    let lo: Utf8<0, 2> = hex_nib(x & 15u64)
+    let r: Result<Utf8<0, 4>, Unit> = hi.concat(lo)
+    match r
+        Ok(s) -> s
+        Err(_) -> "00"
+    end
+end
+
+pure fn u16_to_hex(v: UInt16) -> Utf8<0, 8>
+    let x: UInt64 = v as UInt64
+    let s0: Utf8<0, 4> = u8_to_hex(((x >> 8u64) & 255u64) as UInt8)
+    let s1: Utf8<0, 4> = u8_to_hex((x & 255u64) as UInt8)
+    let r: Result<Utf8<0, 8>, Unit> = s0.concat(s1)
+    match r
+        Ok(s) -> s
+        Err(_) -> "0000"
+    end
+end
+
+pure fn u32_to_hex(v: UInt32) -> Utf8<0, 16>
+    let x: UInt64 = v as UInt64
+    let hi: Utf8<0, 8> = u16_to_hex(((x >> 16u64) & 65535u64) as UInt16)
+    let lo: Utf8<0, 8> = u16_to_hex((x & 65535u64) as UInt16)
+    let r: Result<Utf8<0, 16>, Unit> = hi.concat(lo)
+    match r
+        Ok(s) -> s
+        Err(_) -> "00000000"
+    end
+end
+
+pure fn u64_to_hex(v: UInt64) -> Utf8<0, 32>
+    let hi: Utf8<0, 16> = u32_to_hex(((v >> 32u64) & 4294967295u64) as UInt32)
+    let lo: Utf8<0, 16> = u32_to_hex((v & 4294967295u64) as UInt32)
+    let r: Result<Utf8<0, 32>, Unit> = hi.concat(lo)
+    match r
+        Ok(s) -> s
+        Err(_) -> "0000000000000000"
+    end
+end
+
+pure fn cat_u256(a: Utf8<0, 256>, b: Utf8<0, 256>) -> Utf8<0, 256>
+    let r: Result<Utf8<0, 256>, Unit> = a.concat(b)
+    match r
+        Ok(s) -> s
+        Err(_) -> a
+    end
+end
+
+pure fn cat_u4096(a: Utf8<0, 4096>, b: Utf8<0, 4096>) -> Utf8<0, 4096>
+    let r: Result<Utf8<0, 4096>, Unit> = a.concat(b)
+    match r
+        Ok(s) -> s
+        Err(_) -> a
+    end
+end
+
+pure fn cat_u8192(a: Utf8<0, 8192>, b: Utf8<0, 8192>) -> Utf8<0, 8192>
+    let r: Result<Utf8<0, 8192>, Unit> = a.concat(b)
+    match r
+        Ok(s) -> s
+        Err(_) -> a
+    end
+end
+
+pure fn cat_bytes(a: Bytes<0, 134217728>, b: Bytes<0, 134217728>) -> Bytes<0, 134217728>
+    let r: Result<Bytes<0, 134217728>, Unit> = a.concat(b)
+    match r
+        Ok(out) -> out
+        Err(_) -> a
+    end
+end
+
+pure fn slice_bytes(b: Bytes<0, 134217728>, lo: UInt64, hi: UInt64) -> Bytes<0, 134217728>
+    let r: Result<Bytes<0, 134217728>, Unit> = b.slice(lo, hi)
+    match r
+        Ok(out) -> out
+        Err(_) -> b""
+    end
+end
+
+export pure fn encode_u32_be(v: UInt32) -> Bytes<0, 4>
+    let r: Result<Bytes<0, 4>, Unit> = hex_decode(u32_to_hex(v))
+    match r
+        Ok(out) -> out
+        Err(_) -> b"\x00\x00\x00\x00"
+    end
+end
+
+pure fn encode_u32_bytes(v: UInt32) -> Bytes<0, 134217728>
+    encode_u32_be(v)
+end
+
+pure fn encode_u64_bytes(v: UInt64) -> Bytes<0, 134217728>
+    let r: Result<Bytes<0, 134217728>, Unit> = hex_decode(u64_to_hex(v))
+    match r
+        Ok(out) -> out
+        Err(_) -> b"\x00\x00\x00\x00\x00\x00\x00\x00"
+    end
+end
+
+pure fn has_zero_byte(b: Bytes<0, 67108864>) -> Bool
+    let n: UInt64 = b.len()
+    repeat max_iters 67108865 with i: UInt64 = 0u64
+        if i >= n then
+            break false
+        end
+        if b.at(i).unwrap_or(0u8) == 0u8 then
+            break true
+        end
+        continue(i + 1u64)
+    end
+end
+
+# ---------------------------------------------------------------------------
+# 1. CAS Validation, Compare-and-Swap Transition, & Fencing-Lease Rules
+# ---------------------------------------------------------------------------
+
+export pure fn validate_key_bytes(key: Bytes<0, 67108864>) -> Bool
+    let n: UInt64 = key.len()
+    if n == 0u64 then
+        false
+    else
+        if has_zero_byte(key) then
+            false
+        else
+            let u: Result<Utf8<0, 67108864>, Unit> = from_bytes(key)
+            match u
+                Ok(_) -> true
+                Err(_) -> false
+            end
+        end
+    end
+end
+
+export pure fn validate_fence_request(key: Bytes<0, 67108864>, owner: Bytes<0, 67108864>, ttl_ns: Int64) -> Int64
+    if !validate_key_bytes(key) then
+        4i64
+    else
+        if owner.len() == 0u64 || ttl_ns <= 0i64 then
+            5i64
+        else
+            0i64
+        end
+    end
+end
+
+pure fn time_ge(now_sec: Int64, now_nsec: Int64, exp_sec: Int64, exp_nsec: Int64) -> Bool
+    now_sec > exp_sec || (now_sec == exp_sec && now_nsec >= exp_nsec)
+end
+
+pure fn time_gt(now_sec: Int64, now_nsec: Int64, exp_sec: Int64, exp_nsec: Int64) -> Bool
+    now_sec > exp_sec || (now_sec == exp_sec && now_nsec > exp_nsec)
+end
+
+export pure fn wal_effective_epoch(has_entry: Bool, entry_epoch: UInt64, has_lease: Bool, lease_epoch: UInt64) -> UInt64
+    let base: UInt64 = if has_entry then entry_epoch else 0u64 end
+    if has_lease && lease_epoch > base then
+        lease_epoch
+    else
+        base
+    end
+end
+
+export pure fn eval_cas_transition(req: CasTransitionReq) -> CasTransitionOut
+    if !validate_key_bytes(req.key) then
+        CasTransitionOut { ok: false, err_code: 4i64, next_version: 0u64, next_epoch: 0u64 }
+    else
+        let key_epoch: UInt64 = wal_effective_epoch(req.has_entry || req.entry_epoch > 0u64, req.entry_epoch, req.has_lease, req.lease_epoch)
+        if req.req_fence_epoch > 0u64 && req.req_fence_epoch < key_epoch then
+            CasTransitionOut { ok: false, err_code: 3i64, next_version: 0u64, next_epoch: 0u64 }
+        else
+            if req.req_fence_epoch == 0u64 && req.req_lease_token.len() == 0u64 && key_epoch > 0u64 then
+                CasTransitionOut { ok: false, err_code: 3i64, next_version: 0u64, next_epoch: 0u64 }
+            else
+                if req.has_lease then
+                    if req.req_lease_token.len() == 0u64 || !req.req_lease_token.eq(req.lease_token) then
+                        CasTransitionOut { ok: false, err_code: 5i64, next_version: 0u64, next_epoch: 0u64 }
+                    else
+                        if req.lease_has_expiry && time_ge(req.now_sec, req.now_nsec, req.exp_sec, req.exp_nsec) then
+                            CasTransitionOut { ok: false, err_code: 5i64, next_version: 0u64, next_epoch: 0u64 }
+                        else
+                            if req.req_fence_epoch > 0u64 && req.req_fence_epoch != req.lease_epoch then
+                                CasTransitionOut { ok: false, err_code: 5i64, next_version: 0u64, next_epoch: 0u64 }
+                            else
+                                let curr_ver: UInt64 = if req.has_entry then req.curr_version else 0u64 end
+                                if req.expected_version != curr_ver || curr_ver == max_u64() then
+                                    CasTransitionOut { ok: false, err_code: 2i64, next_version: 0u64, next_epoch: 0u64 }
+                                else
+                                    CasTransitionOut { ok: true, err_code: 0i64, next_version: curr_ver + 1u64, next_epoch: req.lease_epoch }
+                                end
+                            end
+                        end
+                    end
+                else
+                    if req.req_lease_token.len() > 0u64 then
+                        CasTransitionOut { ok: false, err_code: 5i64, next_version: 0u64, next_epoch: 0u64 }
+                    else
+                        let effective_epoch: UInt64 = if req.req_fence_epoch > 0u64 then req.req_fence_epoch else key_epoch end
+                        let curr_ver: UInt64 = if req.has_entry then req.curr_version else 0u64 end
+                        if req.expected_version != curr_ver || curr_ver == max_u64() then
+                            CasTransitionOut { ok: false, err_code: 2i64, next_version: 0u64, next_epoch: 0u64 }
+                        else
+                            CasTransitionOut { ok: true, err_code: 0i64, next_version: curr_ver + 1u64, next_epoch: effective_epoch }
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+export pure fn eval_fence_lease_transition(req: FenceTransitionReq) -> FenceTransitionOut
+    let vc: Int64 = validate_fence_request(req.key, req.owner, req.ttl_ns)
+    if vc != 0i64 then
+        FenceTransitionOut { ok: false, err_code: vc, next_epoch: 0u64 }
+    else
+        let curr_epoch: UInt64 = wal_effective_epoch(req.has_entry || req.entry_epoch > 0u64, req.entry_epoch, req.has_lease, req.lease_epoch)
+        if curr_epoch == max_u64() then
+            FenceTransitionOut { ok: false, err_code: 3i64, next_epoch: 0u64 }
+        else
+            let next0: UInt64 = curr_epoch + 1u64
+            let next_epoch: UInt64 = if req.min_epoch > next0 then req.min_epoch else next0 end
+            FenceTransitionOut { ok: true, err_code: 0i64, next_epoch: next_epoch }
+        end
+    end
+end
+
+export pure fn wal_map_cas_error(wal_code: Int64) -> Int64
+    if wal_code == 1i64 then
+        1i64
+    else
+        if wal_code == 2i64 then
+            2i64
+        else
+            if wal_code == 4i64 then
+                5i64
+            else
+                if wal_code == 3i64 || wal_code == 9i64 || wal_code == 10i64 then
+                    3i64
+                else
+                    if wal_code == 7i64 then
+                        4i64
+                    else
+                        if wal_code == 6i64 then
+                            6i64
+                        else
+                            0i64
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+export pure fn wal_clamp_expires_nano(after_max: Bool, unix_nano: Int64) -> Int64
+    if after_max then
+        9223372036854775807i64
+    else
+        if unix_nano <= 0i64 then
+            1i64
+        else
+            unix_nano
+        end
+    end
+end
+
+# ---------------------------------------------------------------------------
+# 2. WAL Record Header/Framing & Engine Rules
+# ---------------------------------------------------------------------------
+
+pure fn wal_enc_err(msg: Utf8<0, 256>) -> WalHeaderEncodeOut
+    WalHeaderEncodeOut { ok: false, err_msg: msg, header56: b"", payload_len: 0u64, total_len: 0u64 }
+end
+
+export pure fn encode_wal_header_prefix(in: WalHeaderEncodeIn) -> WalHeaderEncodeOut
+    if in.key_len > max_u32_u64() || in.val_len > max_u32_u64() || in.owner_len > max_u32_u64() || in.token_len > max_u32_u64() then
+        wal_enc_err("field length exceeds uint32")
+    else
+        let p0: UInt64 = in.key_len + in.val_len + in.owner_len + in.token_len
+        if in.max_payload > 0i64 && p0 > (in.max_payload as UInt64) then
+            wal_enc_err("payload size exceeds max")
+        else
+            if in.op == 0u8 || in.op > 4u8 then
+                wal_enc_err("unknown op")
+            else
+                if (in.flags & 1u8) != in.flags then
+                    wal_enc_err("unknown flags")
+                else
+                    let h0: Utf8<0, 256> = cat_u256("5047574c0001", cat_u256(u8_to_hex(in.op), u8_to_hex(in.flags)))
+                    let h1: Utf8<0, 256> = cat_u256(u64_to_hex(in.seq), u64_to_hex(in.epoch))
+                    let h2: Utf8<0, 256> = cat_u256(u64_to_hex(in.entry_version), u64_to_hex(i64_to_u64_bits(in.expires_at)))
+                    let h3: Utf8<0, 256> = cat_u256(u32_to_hex(in.key_len as UInt32), u32_to_hex(in.val_len as UInt32))
+                    let h4: Utf8<0, 256> = cat_u256(u32_to_hex(in.owner_len as UInt32), u32_to_hex(in.token_len as UInt32))
+                    let full_hex: Utf8<0, 256> = cat_u256(h0, cat_u256(cat_u256(h1, h2), cat_u256(h3, h4)))
+                    let hdr_res: Result<Bytes<0, 56>, Unit> = hex_decode(full_hex)
+                    match hdr_res
+                        Ok(hdr) -> do
+                            if hdr.len() != 56u64 then
+                                wal_enc_err("internal header length mismatch")
+                            else
+                                WalHeaderEncodeOut {
+                                    ok: true,
+                                    err_msg: "",
+                                    header56: hdr,
+                                    payload_len: p0,
+                                    total_len: 60u64 + p0 + 4u64
+                                }
+                            end
+                        end
+                        Err(_) -> wal_enc_err("internal hex decode failed")
+                    end
+                end
+            end
+        end
+    end
+end
+
+pure fn wal_dec_err(kind: Utf8<0, 64>) -> WalHeaderDecodeOut
+    WalHeaderDecodeOut {
+        ok: false, torn_tail: false, err_kind: kind,
+        op: 0u8, flags: 0u8, seq: 0u64, epoch: 0u64, entry_version: 0u64, expires_at: 0i64,
+        key_len: 0u64, val_len: 0u64, owner_len: 0u64, token_len: 0u64, payload_len: 0u64, total_len: 0u64, want_hdr_crc: 0u32
+    }
+end
+
+export pure fn decode_wal_header(hdr: Bytes<0, 134217728>, remaining: Int64, max_payload: Int64, got_hdr_crc: UInt32) -> WalHeaderDecodeOut
+    if hdr.len() < 60u64 then
+        wal_dec_err("short_header")
+    else
+        let magic: UInt32 = be_u32(hdr, 0u64)
+        if magic != 0x5047574Cu32 then
+            wal_dec_err("bad_magic")
+        else
+            let ver: UInt16 = be_u16(hdr, 4u64)
+            if ver != 1u16 then
+                wal_dec_err("bad_version")
+            else
+                let want_crc: UInt32 = be_u32(hdr, 56u64)
+                if want_crc != got_hdr_crc then
+                    wal_dec_err("bad_header_crc")
+                else
+                    let op: UInt8 = hdr.at(6u64).unwrap_or(0u8)
+                    if op < 1u8 || op > 4u8 then
+                        wal_dec_err("bad_op")
+                    else
+                        let flags: UInt8 = hdr.at(7u64).unwrap_or(0u8)
+                        if (flags & 1u8) != flags then
+                            wal_dec_err("bad_flags")
+                        else
+                            let seq: UInt64 = be_u64(hdr, 8u64)
+                            let epoch: UInt64 = be_u64(hdr, 16u64)
+                            let entry_ver: UInt64 = be_u64(hdr, 24u64)
+                            let expires_at: Int64 = u64_to_i64_bits(be_u64(hdr, 32u64))
+                            let klen: UInt64 = be_u32(hdr, 40u64) as UInt64
+                            let vlen: UInt64 = be_u32(hdr, 44u64) as UInt64
+                            let olen: UInt64 = be_u32(hdr, 48u64) as UInt64
+                            let tlen: UInt64 = be_u32(hdr, 52u64) as UInt64
+                            let plen: UInt64 = klen + vlen + olen + tlen
+                            if max_payload > 0i64 && plen > (max_payload as UInt64) then
+                                wal_dec_err("payload_too_large")
+                            else
+                                let tlen_total: UInt64 = 60u64 + plen + 4u64
+                                if remaining < 0i64 || (remaining as UInt64) < tlen_total then
+                                    WalHeaderDecodeOut {
+                                        ok: true, torn_tail: true, err_kind: "",
+                                        op: op, flags: flags, seq: seq, epoch: epoch, entry_version: entry_ver, expires_at: expires_at,
+                                        key_len: klen, val_len: vlen, owner_len: olen, token_len: tlen,
+                                        payload_len: plen, total_len: tlen_total, want_hdr_crc: want_crc
+                                    }
+                                else
+                                    WalHeaderDecodeOut {
+                                        ok: true, torn_tail: false, err_kind: "",
+                                        op: op, flags: flags, seq: seq, epoch: epoch, entry_version: entry_ver, expires_at: expires_at,
+                                        key_len: klen, val_len: vlen, owner_len: olen, token_len: tlen,
+                                        payload_len: plen, total_len: tlen_total, want_hdr_crc: want_crc
+                                    }
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+export pure fn validate_wal_payload_flags(flags: UInt8, val_len: UInt64) -> Bool
+    !((flags & 1u8) != 0u8 && val_len != 0u64)
+end
+
+export pure fn validate_wal_replay_record(op: UInt8, prev_seq: UInt64, seq: UInt64, epoch: UInt64, entry_ver: UInt64, key_len: UInt64) -> WalReplayValidateOut
+    if seq == 0u64 || seq <= prev_seq then
+        WalReplayValidateOut { ok: false, err_kind: "non_monotonic_seq" }
+    else
+        if op == 1u8 then
+            if key_len == 0u64 || entry_ver == 0u64 then
+                WalReplayValidateOut { ok: false, err_kind: "invalid_cas_put" }
+            else
+                WalReplayValidateOut { ok: true, err_kind: "" }
+            end
+        else
+            if op == 2u8 then
+                if key_len == 0u64 then
+                    WalReplayValidateOut { ok: false, err_kind: "invalid_cas_delete" }
+                else
+                    WalReplayValidateOut { ok: true, err_kind: "" }
+                end
+            else
+                if op == 3u8 then
+                    if key_len == 0u64 || epoch == 0u64 then
+                        WalReplayValidateOut { ok: false, err_kind: "invalid_fence" }
+                    else
+                        WalReplayValidateOut { ok: true, err_kind: "" }
+                    end
+                else
+                    if op == 4u8 then
+                        WalReplayValidateOut { ok: true, err_kind: "" }
+                    else
+                        WalReplayValidateOut { ok: false, err_kind: "unexpected_op" }
+                    end
+                end
+            end
+        end
+    end
+end
+
+pure fn wal_cas_err(code: Int64) -> WalEngineCasOut
+    WalEngineCasOut { ok: false, err_code: code, op: 0u8, flags: 0u8, next_seq: 0u64, next_version: 0u64, use_lease_owner: false, use_lease_token: false }
+end
+
+export pure fn eval_wal_engine_cas(in: WalEngineCasIn) -> WalEngineCasOut
+    if in.key_empty then
+        wal_cas_err(7i64)
+    else
+        let fence_code: Int64 = if !in.has_lease || in.lease_epoch == 0u64 then
+            if in.req_epoch != 0u64 then 3i64 else 0i64 end
+        else
+            if in.req_epoch != in.lease_epoch then
+                3i64
+            else
+                if in.req_owner.len() > 0u64 && in.lease_owner.len() > 0u64 && !in.req_owner.eq(in.lease_owner) then
+                    3i64
+                else
+                    if in.req_token.len() > 0u64 && in.lease_token.len() > 0u64 && !in.req_token.eq(in.lease_token) then
+                        3i64
+                    else
+                        if in.lease_has_expiry && time_gt(in.now_sec, in.now_nsec, in.exp_sec, in.exp_nsec) then
+                            10i64
+                        else
+                            0i64
+                        end
+                    end
+                end
+            end
+        end
+        if fence_code != 0i64 then
+            wal_cas_err(fence_code)
+        else
+            let cur_ver: UInt64 = if in.has_entry then in.curr_version else 0u64 end
+            if in.req_delete && !in.has_entry then
+                if in.expected_version != 0u64 then
+                    wal_cas_err(2i64)
+                else
+                    wal_cas_err(1i64)
+                end
+            else
+                if in.expected_version != cur_ver || (!in.req_delete && cur_ver == max_u64()) || in.curr_seq == max_u64() then
+                    wal_cas_err(2i64)
+                else
+                    let op: UInt8 = if in.req_delete then 2u8 else 1u8 end
+                    let next_ver: UInt64 = if in.req_delete then 0u64 else cur_ver + 1u64 end
+                    let flags: UInt8 = if in.req_delete || in.val_is_nil then 1u8 else 0u8 end
+                    let use_l_owner: Bool = in.req_owner.len() == 0u64 && in.has_lease
+                    let use_l_token: Bool = in.req_token.len() == 0u64 && in.has_lease
+                    WalEngineCasOut {
+                        ok: true,
+                        err_code: 0i64,
+                        op: op,
+                        flags: flags,
+                        next_seq: in.curr_seq + 1u64,
+                        next_version: next_ver,
+                        use_lease_owner: use_l_owner,
+                        use_lease_token: use_l_token
+                    }
+                end
+            end
+        end
+    end
+end
+
+export pure fn eval_wal_engine_fence(in: WalEngineFenceIn) -> WalEngineFenceOut
+    if in.key_empty then
+        WalEngineFenceOut { ok: false, err_code: 7i64, next_seq: 0u64, next_epoch: 0u64 }
+    else
+        if in.ttl_ns < 0i64 then
+            WalEngineFenceOut { ok: false, err_code: 8i64, next_seq: 0u64, next_epoch: 0u64 }
+        else
+            let cur_ep: UInt64 = if in.has_lease then in.curr_epoch else 0u64 end
+            if in.check_epoch && in.expected_epoch != cur_ep then
+                WalEngineFenceOut { ok: false, err_code: 9i64, next_seq: 0u64, next_epoch: 0u64 }
+            else
+                if cur_ep == max_u64() || in.curr_seq == max_u64() then
+                    WalEngineFenceOut { ok: false, err_code: 3i64, next_seq: 0u64, next_epoch: 0u64 }
+                else
+                    let next0: UInt64 = cur_ep + 1u64
+                    let next_ep: UInt64 = if in.min_epoch > next0 then in.min_epoch else next0 end
+                    WalEngineFenceOut { ok: true, err_code: 0i64, next_seq: in.curr_seq + 1u64, next_epoch: next_ep }
+                end
+            end
+        end
+    end
+end
+
+# ---------------------------------------------------------------------------
+# 3. RPC Framing, Payload Serialization/Deserialization, & Status Mapping
+# ---------------------------------------------------------------------------
+
+export pure fn encode_rpc_header(op: UInt8, flags: UInt8, status: UInt8, request_id: UInt64, deadline_ns: Int64, payload_len: UInt64, max_payload: Int64) -> RpcHeaderEncodeOut
+    if max_payload > 0i64 && payload_len > (max_payload as UInt64) then
+        RpcHeaderEncodeOut { ok: false, err_kind: "payload_exceeds_max", header28: b"" }
+    else
+        if payload_len > max_u32_u64() then
+            RpcHeaderEncodeOut { ok: false, err_kind: "payload_overflows_u32", header28: b"" }
+        else
+            let h0: Utf8<0, 256> = cat_u256("4341535201", cat_u256(u8_to_hex(op), cat_u256(u8_to_hex(flags), u8_to_hex(status))))
+            let h1: Utf8<0, 256> = cat_u256(u64_to_hex(request_id), u64_to_hex(i64_to_u64_bits(deadline_ns)))
+            let h2: Utf8<0, 256> = u32_to_hex(payload_len as UInt32)
+            let full_hex: Utf8<0, 256> = cat_u256(h0, cat_u256(h1, h2))
+            let res: Result<Bytes<0, 28>, Unit> = hex_decode(full_hex)
+            match res
+                Ok(hdr) -> do
+                    if hdr.len() != 28u64 then
+                        RpcHeaderEncodeOut { ok: false, err_kind: "internal_len", header28: b"" }
+                    else
+                        RpcHeaderEncodeOut { ok: true, err_kind: "", header28: hdr }
+                    end
+                end
+                Err(_) -> RpcHeaderEncodeOut { ok: false, err_kind: "internal_hex", header28: b"" }
+            end
+        end
+    end
+end
+
+pure fn rpc_hdr_err(kind: Utf8<0, 64>, bad: UInt64) -> RpcHeaderDecodeOut
+    RpcHeaderDecodeOut {
+        ok: false, err_kind: kind, op: 0u8, flags: 0u8, status: 0u8, is_response: false,
+        request_id: 0u64, deadline_ns: 0i64, payload_len: 0u64, bad_val: bad
+    }
+end
+
+export pure fn decode_rpc_header(hdr: Bytes<0, 32>, max_payload: Int64) -> RpcHeaderDecodeOut
+    if hdr.len() < 28u64 then
+        rpc_hdr_err("short_header", hdr.len())
+    else
+        let magic: UInt32 = be_u32(hdr, 0u64)
+        if magic != 0x43415352u32 then
+            rpc_hdr_err("bad_magic", magic as UInt64)
+        else
+            let ver: UInt8 = hdr.at(4u64).unwrap_or(0u8)
+            if ver != 1u8 then
+                rpc_hdr_err("bad_version", ver as UInt64)
+            else
+                let op: UInt8 = hdr.at(5u64).unwrap_or(0u8)
+                let flags: UInt8 = hdr.at(6u64).unwrap_or(0u8)
+                let status: UInt8 = hdr.at(7u64).unwrap_or(0u8)
+                let req_id: UInt64 = be_u64(hdr, 8u64)
+                let deadline_ns: Int64 = u64_to_i64_bits(be_u64(hdr, 16u64))
+                let plen: UInt64 = be_u32(hdr, 24u64) as UInt64
+                if max_payload > 0i64 && plen > (max_payload as UInt64) then
+                    rpc_hdr_err("payload_exceeds_max", plen)
+                else
+                    RpcHeaderDecodeOut {
+                        ok: true,
+                        err_kind: "",
+                        op: op,
+                        flags: flags,
+                        status: status,
+                        is_response: (flags & 1u8) != 0u8,
+                        request_id: req_id,
+                        deadline_ns: deadline_ns,
+                        payload_len: plen,
+                        bad_val: 0u64
+                    }
+                end
+            end
+        end
+    end
+end
+
+export pure fn rpc_status_from_cas_err(cas_code: Int64, is_canceled: Bool, is_deadline: Bool, is_malformed: Bool) -> UInt8
+    if cas_code >= 1i64 && cas_code <= 6i64 then
+        cas_code as UInt8
+    else
+        if is_canceled then
+            7u8
+        else
+            if is_deadline then
+                8u8
+            else
+                if is_malformed then
+                    10u8
+                else
+                    9u8
+                end
+            end
+        end
+    end
+end
+
+export pure fn rpc_status_to_cas_err(status: UInt8) -> Int64
+    if status <= 6u8 then
+        status as Int64
+    else
+        if status == 7u8 then
+            7i64
+        else
+            if status == 8u8 then
+                8i64
+            else
+                if status == 10u8 then
+                    10i64
+                else
+                    9i64
+                end
+            end
+        end
+    end
+end
+
+export pure fn rpc_validate_deadline_ns(has_deadline: Bool, remaining_ns: Int64) -> (Bool, Int64)
+    if !has_deadline then
+        (true, 0i64)
+    else
+        if remaining_ns <= 0i64 then
+            (false, 0i64)
+        else
+            (true, remaining_ns)
+        end
+    end
+end
+
+export pure fn rpc_effective_timeout_ns(client_deadline_ns: Int64, handler_timeout_ns: Int64) -> Int64
+    if client_deadline_ns > 0i64 then
+        if handler_timeout_ns > 0i64 && handler_timeout_ns < client_deadline_ns then
+            handler_timeout_ns
+        else
+            client_deadline_ns
+        end
+    else
+        if handler_timeout_ns > 0i64 then
+            handler_timeout_ns
+        else
+            0i64
+        end
+    end
+end
+
+pure fn append_rpc_string(buf: Bytes<0, 134217728>, s: Bytes<0, 134217728>) -> Bytes<0, 134217728>
+    let hdr: Bytes<0, 134217728> = encode_u32_bytes(s.len() as UInt32)
+    cat_bytes(cat_bytes(buf, hdr), s)
+end
+
+pure fn append_rpc_bytes(buf: Bytes<0, 134217728>, is_nil: Bool, b: Bytes<0, 134217728>) -> Bytes<0, 134217728>
+    if is_nil then
+        cat_bytes(buf, encode_u32_bytes(4294967295u32))
+    else
+        let hdr: Bytes<0, 134217728> = encode_u32_bytes(b.len() as UInt32)
+        cat_bytes(cat_bytes(buf, hdr), b)
+    end
+end
+
+pure fn append_rpc_time(buf: Bytes<0, 134217728>, has_time: Bool, unix_sec: Int64, nsec: Int64) -> Bytes<0, 134217728>
+    if !has_time then
+        cat_bytes(buf, b"\x00")
+    else
+        let b1: Bytes<0, 134217728> = cat_bytes(buf, b"\x01")
+        let b2: Bytes<0, 134217728> = cat_bytes(b1, encode_u64_bytes(i64_to_u64_bits(unix_sec)))
+        cat_bytes(b2, encode_u32_bytes(nsec as UInt32))
+    end
+end
+
+pure fn read_rpc_bytes_at(p: Bytes<0, 134217728>, pos: UInt64, allow_nil: Bool) -> (Bool, Bool, Bytes<0, 134217728>, UInt64, Utf8<0, 128>)
+    if pos + 4u64 > p.len() then
+        (false, false, b"", pos, "unexpected EOF reading length")
+    else
+        let n: UInt64 = be_u32(p, pos) as UInt64
+        let p1: UInt64 = pos + 4u64
+        if allow_nil && n == max_u32_u64() then
+            (true, true, b"", p1, "")
+        else
+            if n > p.len() - p1 then
+                (false, false, b"", pos, "length exceeds remaining payload")
+            else
+                if n == 0u64 then
+                    (true, false, b"", p1, "")
+                else
+                    (true, false, slice_bytes(p, p1, p1 + n), p1 + n, "")
+                end
+            end
+        end
+    end
+end
+
+pure fn read_rpc_time_at(p: Bytes<0, 134217728>, pos: UInt64) -> (Bool, Bool, Int64, Int64, UInt64, Utf8<0, 128>)
+    if pos >= p.len() then
+        (false, false, 0i64, 0i64, pos, "unexpected EOF reading time marker")
+    else
+        let nz: UInt8 = p.at(pos).unwrap_or(0u8)
+        let p1: UInt64 = pos + 1u64
+        if nz == 0u8 then
+            (true, false, 0i64, 0i64, p1, "")
+        else
+            if p.len() - p1 < 12u64 then
+                (false, false, 0i64, 0i64, pos, "unexpected EOF reading time")
+            else
+                let sec: Int64 = u64_to_i64_bits(be_u64(p, p1))
+                let nsec: Int64 = be_u32(p, p1 + 8u64) as Int64
+                (true, true, sec, nsec, p1 + 12u64, "")
+            end
+        end
+    end
+end
+
+export pure fn encode_rpc_get_req(key: Bytes<0, 67108864>) -> Bytes<0, 134217728>
+    append_rpc_string(b"", key)
+end
+
+export pure fn decode_rpc_get_req(payload: Bytes<0, 134217728>) -> RpcBytesOut
+    let r: (Bool, Bool, Bytes<0, 134217728>, UInt64, Utf8<0, 128>) = read_rpc_bytes_at(payload, 0u64, false)
+    if !r.0 then
+        RpcBytesOut { ok: false, err_msg: r.4, data: b"" }
+    else
+        if r.3 != payload.len() then
+            RpcBytesOut { ok: false, err_msg: "trailing bytes in get request", data: b"" }
+        else
+            RpcBytesOut { ok: true, err_msg: "", data: r.2 }
+        end
+    end
+end
+
+export pure fn encode_rpc_status_msg(msg: Bytes<0, 67108864>) -> Bytes<0, 134217728>
+    append_rpc_string(b"", msg)
+end
+
+export pure fn decode_rpc_status_msg(payload: Bytes<0, 134217728>) -> Bytes<0, 134217728>
+    if payload.len() == 0u64 then
+        b""
+    else
+        let r: (Bool, Bool, Bytes<0, 134217728>, UInt64, Utf8<0, 128>) = read_rpc_bytes_at(payload, 0u64, false)
+        if r.0 then r.2 else b"" end
+    end
+end
+
+export pure fn decode_rpc_batch_header(payload: Bytes<0, 134217728>, min_item_bytes: UInt64) -> RpcBatchHeaderOut
+    if payload.len() < 4u64 then
+        RpcBatchHeaderOut { ok: false, err_msg: "unexpected EOF reading batch count", count: 0u64, next_pos: 0u64 }
+    else
+        let count: UInt64 = be_u32(payload, 0u64) as UInt64
+        let rem: UInt64 = payload.len() - 4u64
+        if count > 1048576u64 || (min_item_bytes > 0u64 && count > rem / min_item_bytes) then
+            RpcBatchHeaderOut { ok: false, err_msg: "invalid batch count", count: count, next_pos: 4u64 }
+        else
+            RpcBatchHeaderOut { ok: true, err_msg: "", count: count, next_pos: 4u64 }
+        end
+    end
+end
+
+export pure fn decode_rpc_string_at(payload: Bytes<0, 134217728>, pos: UInt64) -> RpcBytesAtOut
+    let r: (Bool, Bool, Bytes<0, 134217728>, UInt64, Utf8<0, 128>) = read_rpc_bytes_at(payload, pos, false)
+    if !r.0 then
+        RpcBytesAtOut { ok: false, err_msg: r.4, data: b"", next_pos: pos }
+    else
+        RpcBytesAtOut { ok: true, err_msg: "", data: r.2, next_pos: r.3 }
+    end
+end
+
+export pure fn encode_rpc_cas_req(key: Bytes<0, 67108864>, expected_version: UInt64, val_is_nil: Bool, val: Bytes<0, 67108864>, lease_token: Bytes<0, 67108864>, fence_epoch: UInt64) -> Bytes<0, 134217728>
+    let b0: Bytes<0, 134217728> = append_rpc_string(b"", key)
+    let b1: Bytes<0, 134217728> = cat_bytes(b0, encode_u64_bytes(expected_version))
+    let b2: Bytes<0, 134217728> = append_rpc_bytes(b1, val_is_nil, val)
+    let b3: Bytes<0, 134217728> = append_rpc_string(b2, lease_token)
+    cat_bytes(b3, encode_u64_bytes(fence_epoch))
+end
+
+pure fn cas_req_err(msg: Utf8<0, 128>) -> RpcCasReqOut
+    RpcCasReqOut { ok: false, err_msg: msg, key: b"", expected_version: 0u64, val_is_nil: false, val: b"", lease_token: b"", fence_epoch: 0u64 }
+end
+
+export pure fn decode_rpc_cas_req(payload: Bytes<0, 134217728>) -> RpcCasReqOut
+    let rk: (Bool, Bool, Bytes<0, 134217728>, UInt64, Utf8<0, 128>) = read_rpc_bytes_at(payload, 0u64, false)
+    if !rk.0 then
+        cas_req_err(rk.4)
+    else
+        let p1: UInt64 = rk.3
+        if p1 + 8u64 > payload.len() then
+            cas_req_err("unexpected EOF reading expected_version")
+        else
+            let exp_ver: UInt64 = be_u64(payload, p1)
+            let rv: (Bool, Bool, Bytes<0, 134217728>, UInt64, Utf8<0, 128>) = read_rpc_bytes_at(payload, p1 + 8u64, true)
+            if !rv.0 then
+                cas_req_err(rv.4)
+            else
+                let rt: (Bool, Bool, Bytes<0, 134217728>, UInt64, Utf8<0, 128>) = read_rpc_bytes_at(payload, rv.3, false)
+                if !rt.0 then
+                    cas_req_err(rt.4)
+                else
+                    let p4: UInt64 = rt.3
+                    if p4 + 8u64 > payload.len() then
+                        cas_req_err("unexpected EOF reading fence_epoch")
+                    else
+                        if p4 + 8u64 != payload.len() then
+                            cas_req_err("trailing bytes in CAS request")
+                        else
+                            let epoch: UInt64 = be_u64(payload, p4)
+                            RpcCasReqOut {
+                                ok: true,
+                                err_msg: "",
+                                key: rk.2,
+                                expected_version: exp_ver,
+                                val_is_nil: rv.1,
+                                val: rv.2,
+                                lease_token: rt.2,
+                                fence_epoch: epoch
+                            }
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+export pure fn encode_rpc_fence_req(key: Bytes<0, 67108864>, owner: Bytes<0, 67108864>, min_epoch: UInt64, ttl_ns: Int64) -> Bytes<0, 134217728>
+    let b0: Bytes<0, 134217728> = append_rpc_string(b"", key)
+    let b1: Bytes<0, 134217728> = append_rpc_string(b0, owner)
+    let b2: Bytes<0, 134217728> = cat_bytes(b1, encode_u64_bytes(min_epoch))
+    cat_bytes(b2, encode_u64_bytes(i64_to_u64_bits(ttl_ns)))
+end
+
+pure fn fence_req_err(msg: Utf8<0, 128>) -> RpcFenceReqOut
+    RpcFenceReqOut { ok: false, err_msg: msg, key: b"", owner: b"", min_epoch: 0u64, ttl_ns: 0i64 }
+end
+
+export pure fn decode_rpc_fence_req(payload: Bytes<0, 134217728>) -> RpcFenceReqOut
+    let rk: (Bool, Bool, Bytes<0, 134217728>, UInt64, Utf8<0, 128>) = read_rpc_bytes_at(payload, 0u64, false)
+    if !rk.0 then
+        fence_req_err(rk.4)
+    else
+        let ro: (Bool, Bool, Bytes<0, 134217728>, UInt64, Utf8<0, 128>) = read_rpc_bytes_at(payload, rk.3, false)
+        if !ro.0 then
+            fence_req_err(ro.4)
+        else
+            let p2: UInt64 = ro.3
+            if p2 + 16u64 > payload.len() then
+                fence_req_err("unexpected EOF reading fence request")
+            else
+                if p2 + 16u64 != payload.len() then
+                    fence_req_err("trailing bytes in fence request")
+                else
+                    let min_ep: UInt64 = be_u64(payload, p2)
+                    let ttl_ns: Int64 = u64_to_i64_bits(be_u64(payload, p2 + 8u64))
+                    RpcFenceReqOut { ok: true, err_msg: "", key: rk.2, owner: ro.2, min_epoch: min_ep, ttl_ns: ttl_ns }
+                end
+            end
+        end
+    end
+end
+
+export pure fn encode_rpc_entry(key: Bytes<0, 67108864>, val_is_nil: Bool, val: Bytes<0, 67108864>, version: UInt64, epoch: UInt64, has_time: Bool, unix_sec: Int64, nsec: Int64) -> Bytes<0, 134217728>
+    let b0: Bytes<0, 134217728> = append_rpc_string(b"", key)
+    let b1: Bytes<0, 134217728> = append_rpc_bytes(b0, val_is_nil, val)
+    let b2: Bytes<0, 134217728> = cat_bytes(b1, encode_u64_bytes(version))
+    let b3: Bytes<0, 134217728> = cat_bytes(b2, encode_u64_bytes(epoch))
+    append_rpc_time(b3, has_time, unix_sec, nsec)
+end
+
+pure fn entry_at_err(msg: Utf8<0, 128>, pos: UInt64) -> RpcEntryAtOut
+    RpcEntryAtOut { ok: false, err_msg: msg, key: b"", val_is_nil: false, val: b"", version: 0u64, epoch: 0u64, has_time: false, unix_sec: 0i64, nsec: 0i64, next_pos: pos }
+end
+
+export pure fn decode_rpc_entry_at(payload: Bytes<0, 134217728>, pos: UInt64, require_eof: Bool) -> RpcEntryAtOut
+    let rk: (Bool, Bool, Bytes<0, 134217728>, UInt64, Utf8<0, 128>) = read_rpc_bytes_at(payload, pos, false)
+    if !rk.0 then
+        entry_at_err(rk.4, pos)
+    else
+        let rv: (Bool, Bool, Bytes<0, 134217728>, UInt64, Utf8<0, 128>) = read_rpc_bytes_at(payload, rk.3, true)
+        if !rv.0 then
+            entry_at_err(rv.4, pos)
+        else
+            let p2: UInt64 = rv.3
+            if p2 + 16u64 > payload.len() then
+                entry_at_err("unexpected EOF reading entry version/epoch", pos)
+            else
+                let ver: UInt64 = be_u64(payload, p2)
+                let ep: UInt64 = be_u64(payload, p2 + 8u64)
+                let rt: (Bool, Bool, Int64, Int64, UInt64, Utf8<0, 128>) = read_rpc_time_at(payload, p2 + 16u64)
+                if !rt.0 then
+                    entry_at_err(rt.5, pos)
+                else
+                    if require_eof && rt.4 != payload.len() then
+                        entry_at_err("trailing bytes in entry", pos)
+                    else
+                        RpcEntryAtOut {
+                            ok: true,
+                            err_msg: "",
+                            key: rk.2,
+                            val_is_nil: rv.1,
+                            val: rv.2,
+                            version: ver,
+                            epoch: ep,
+                            has_time: rt.1,
+                            unix_sec: rt.2,
+                            nsec: rt.3,
+                            next_pos: rt.4
+                        }
+                    end
+                end
+            end
+        end
+    end
+end
+
+export pure fn encode_rpc_lease(key: Bytes<0, 67108864>, owner: Bytes<0, 67108864>, epoch: UInt64, token: Bytes<0, 67108864>, has_time: Bool, unix_sec: Int64, nsec: Int64) -> Bytes<0, 134217728>
+    let b0: Bytes<0, 134217728> = append_rpc_string(b"", key)
+    let b1: Bytes<0, 134217728> = append_rpc_string(b0, owner)
+    let b2: Bytes<0, 134217728> = cat_bytes(b1, encode_u64_bytes(epoch))
+    let b3: Bytes<0, 134217728> = append_rpc_string(b2, token)
+    append_rpc_time(b3, has_time, unix_sec, nsec)
+end
+
+pure fn lease_err(msg: Utf8<0, 128>) -> RpcLeaseOut
+    RpcLeaseOut { ok: false, err_msg: msg, key: b"", owner: b"", epoch: 0u64, token: b"", has_time: false, unix_sec: 0i64, nsec: 0i64 }
+end
+
+export pure fn decode_rpc_lease(payload: Bytes<0, 134217728>) -> RpcLeaseOut
+    let rk: (Bool, Bool, Bytes<0, 134217728>, UInt64, Utf8<0, 128>) = read_rpc_bytes_at(payload, 0u64, false)
+    if !rk.0 then
+        lease_err(rk.4)
+    else
+        let ro: (Bool, Bool, Bytes<0, 134217728>, UInt64, Utf8<0, 128>) = read_rpc_bytes_at(payload, rk.3, false)
+        if !ro.0 then
+            lease_err(ro.4)
+        else
+            let p2: UInt64 = ro.3
+            if p2 + 8u64 > payload.len() then
+                lease_err("unexpected EOF reading lease epoch")
+            else
+                let ep: UInt64 = be_u64(payload, p2)
+                let rtok: (Bool, Bool, Bytes<0, 134217728>, UInt64, Utf8<0, 128>) = read_rpc_bytes_at(payload, p2 + 8u64, false)
+                if !rtok.0 then
+                    lease_err(rtok.4)
+                else
+                    let rtime: (Bool, Bool, Int64, Int64, UInt64, Utf8<0, 128>) = read_rpc_time_at(payload, rtok.3)
+                    if !rtime.0 then
+                        lease_err(rtime.5)
+                    else
+                        if rtime.4 != payload.len() then
+                            lease_err("trailing bytes in lease")
+                        else
+                            RpcLeaseOut {
+                                ok: true,
+                                err_msg: "",
+                                key: rk.2,
+                                owner: ro.2,
+                                epoch: ep,
+                                token: rtok.2,
+                                has_time: rtime.1,
+                                unix_sec: rtime.2,
+                                nsec: rtime.3
+                            }
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+# ---------------------------------------------------------------------------
+# 4. PostgreSQL Backend Config, Validation, SQL Builders, & Response Rules
+# ---------------------------------------------------------------------------
+
+pure fn quote_ident_part(part: Utf8<0, 4096>) -> Utf8<0, 4096>
+    let pieces: Seq<Utf8<0, 4096>, 0, 4097> = part.split("\"")
+    let body_r: Result<Utf8<0, 4096>, Unit> = str_join(pieces, "\"\"")
+    let body: Utf8<0, 4096> = match body_r
+        Ok(s) -> s
+        Err(_) -> part
+    end
+    cat_u4096("\"", cat_u4096(body, "\""))
+end
+
+export pure fn pg_quote_table_ident(table: Bytes<0, 4096>) -> PgIdentOut
+    let eff_bytes: Bytes<0, 4096> = if table.len() == 0u64 then b"cas_entries" else table end
+    if has_zero_byte(eff_bytes) then
+        PgIdentOut { ok: false, err_msg: "pg: table name contains NUL byte", ident: "" }
+    else
+        let u_res: Result<Utf8<0, 4096>, Unit> = from_bytes(eff_bytes)
+        match u_res
+            Err(_) -> PgIdentOut { ok: false, err_msg: "pg: invalid UTF-8 table name", ident: "" }
+            Ok(s) -> do
+                let parts: Seq<Utf8<0, 4096>, 0, 4097> = s.split(".")
+                if parts.len() > 2u64 then
+                    PgIdentOut { ok: false, err_msg: "pg: invalid table name", ident: "" }
+                else
+                    if parts.len() == 1u64 then
+                        let p0: Utf8<0, 4096> = parts.get(0u64).unwrap_or("")
+                        if p0.byte_len() == 0u64 then
+                            PgIdentOut { ok: false, err_msg: "pg: invalid empty identifier in table name", ident: "" }
+                        else
+                            if p0.byte_len() > 2000u64 then
+                                PgIdentOut { ok: false, err_msg: "pg: table identifier too long", ident: "" }
+                            else
+                                let q0: Utf8<0, 4096> = quote_ident_part(p0)
+                                PgIdentOut { ok: true, err_msg: "", ident: q0 }
+                            end
+                        end
+                    else
+                        let p0: Utf8<0, 4096> = parts.get(0u64).unwrap_or("")
+                        let p1: Utf8<0, 4096> = parts.get(1u64).unwrap_or("")
+                        if p0.byte_len() == 0u64 || p1.byte_len() == 0u64 then
+                            PgIdentOut { ok: false, err_msg: "pg: invalid empty identifier in table name", ident: "" }
+                        else
+                            if p0.byte_len() > 2000u64 || p1.byte_len() > 2000u64 then
+                                PgIdentOut { ok: false, err_msg: "pg: table identifier too long", ident: "" }
+                            else
+                                let q0: Utf8<0, 4096> = quote_ident_part(p0)
+                                let q1: Utf8<0, 4096> = quote_ident_part(p1)
+                                PgIdentOut { ok: true, err_msg: "", ident: cat_u4096(q0, cat_u4096(".", q1)) }
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+export pure fn pg_validate_pool_config(has_addr: Bool, has_dial: Bool, max_conns: Int64, max_frame_size: Int64, default_max_frame_size: Int64, ssl_mode: Utf8<0, 32>) -> PgPoolConfigOut
+    if !has_addr && !has_dial then
+        PgPoolConfigOut { ok: false, err_msg: "pg: Addr or DialContext must be configured", max_conns: 0i64, max_frame_size: 0i64, ssl_mode: "" }
+    else
+        if max_frame_size < 0i64 then
+            PgPoolConfigOut { ok: false, err_msg: "pg: invalid negative MaxFrameSize", max_conns: 0i64, max_frame_size: 0i64, ssl_mode: "" }
+        else
+            let mc: Int64 = if max_conns <= 0i64 then 8i64 else max_conns end
+            let mfs: Int64 = if max_frame_size == 0i64 then default_max_frame_size else max_frame_size end
+            let sm: Utf8<0, 32> = if ssl_mode.byte_len() == 0u64 then "prefer" else ssl_mode end
+            PgPoolConfigOut { ok: true, err_msg: "", max_conns: mc, max_frame_size: mfs, ssl_mode: sm }
+        end
+    end
+end
+
+pure fn to_ascii_upper_byte(b: UInt8) -> UInt8
+    if b >= 97u8 && b <= 122u8 then b - 32u8 else b end
+end
+
+pure fn eq_ascii_fold5(b: Bytes<0, 256>, target: Bytes<5, 5>) -> Bool
+    if b.len() != 5u64 then
+        false
+    else
+        let m0: Bool = to_ascii_upper_byte(b.at(0u64).unwrap_or(0u8)) == target.at(0u64).unwrap_or(0u8)
+        let m1: Bool = to_ascii_upper_byte(b.at(1u64).unwrap_or(0u8)) == target.at(1u64).unwrap_or(0u8)
+        let m2: Bool = to_ascii_upper_byte(b.at(2u64).unwrap_or(0u8)) == target.at(2u64).unwrap_or(0u8)
+        let m3: Bool = to_ascii_upper_byte(b.at(3u64).unwrap_or(0u8)) == target.at(3u64).unwrap_or(0u8)
+        let m4: Bool = to_ascii_upper_byte(b.at(4u64).unwrap_or(0u8)) == target.at(4u64).unwrap_or(0u8)
+        m0 && m1 && m2 && m3 && m4
+    end
+end
+
+export pure fn pg_is_fatal_severity(sev: Bytes<0, 256>, sev_unloc: Bytes<0, 256>) -> Bool
+    let is_fat: Bool = eq_ascii_fold5(sev, b"FATAL") || eq_ascii_fold5(sev_unloc, b"FATAL")
+    let is_pan: Bool = eq_ascii_fold5(sev, b"PANIC") || eq_ascii_fold5(sev_unloc, b"PANIC")
+    is_fat || is_pan
+end
+
+export pure fn pg_eval_cas_request(key: Bytes<0, 67108864>, expected_version: UInt64, fence_epoch: UInt64) -> PgCasReqOut
+    if !validate_key_bytes(key) then
+        PgCasReqOut { ok: false, err_code: 4i64, expected_ver_param: 0i64 }
+    else
+        if fence_epoch > max_i64_u64() then
+            PgCasReqOut { ok: false, err_code: 3i64, expected_ver_param: 0i64 }
+        else
+            let exp_p: Int64 = if expected_version <= max_i64_u64() then expected_version as Int64 else -1i64 end
+            PgCasReqOut { ok: true, err_code: 0i64, expected_ver_param: exp_p }
+        end
+    end
+end
+
+export pure fn pg_map_cas_status(status: Bytes<0, 256>) -> Int64
+    if status.eq(b"ok") then
+        0i64
+    else
+        if status.eq(b"fenced") then
+            3i64
+        else
+            if status.eq(b"invalid_lease") then
+                5i64
+            else
+                if status.eq(b"cas_mismatch") then
+                    2i64
+                else
+                    -1i64
+                end
+            end
+        end
+    end
+end
+
+export pure fn pg_eval_fence_request(key: Bytes<0, 67108864>, owner: Bytes<0, 67108864>, min_epoch: UInt64, ttl_ns: Int64) -> PgFenceReqOut
+    let vc: Int64 = validate_fence_request(key, owner, ttl_ns)
+    if vc != 0i64 then
+        PgFenceReqOut { ok: false, err_code: vc, ttl_micros: 0i64 }
+    else
+        if min_epoch > max_i64_u64() then
+            PgFenceReqOut { ok: false, err_code: 3i64, ttl_micros: 0i64 }
+        else
+            let us0: Int64 = ttl_ns / 1000i64
+            let us: Int64 = if us0 < 1i64 then 1i64 else us0 end
+            PgFenceReqOut { ok: true, err_code: 0i64, ttl_micros: us }
+        end
+    end
+end
+
+export pure fn pg_validate_entry_cols(col_count: Int64, ver: Int64, epoch: Int64) -> PgColsOut
+    if col_count != 5i64 then
+        PgColsOut { ok: false, err_msg: "expected 5 entry columns" }
+    else
+        if ver < 0i64 then
+            PgColsOut { ok: false, err_msg: "negative version" }
+        else
+            if epoch < 0i64 then
+                PgColsOut { ok: false, err_msg: "negative epoch" }
+            else
+                PgColsOut { ok: true, err_msg: "" }
+            end
+        end
+    end
+end
+
+export pure fn pg_validate_lease_cols(col_count: Int64, epoch: Int64) -> PgColsOut
+    if col_count != 5i64 then
+        PgColsOut { ok: false, err_msg: "expected 5 lease columns" }
+    else
+        if epoch < 1i64 then
+            PgColsOut { ok: false, err_msg: "invalid lease epoch" }
+        else
+            PgColsOut { ok: true, err_msg: "" }
+        end
+    end
+end
+
+export pure fn pg_check_batch_unique_count(count: Int64) -> Bool
+    count >= 0i64 && count <= 32767i64
+end
+
+export pure fn pg_check_handshake_ready(auth_ok: Bool, tx_status: UInt8) -> Int64
+    if !auth_ok then
+        1i64
+    else
+        if tx_status != 73u8 then
+            2i64
+        else
+            0i64
+        end
+    end
+end
+
+export pure fn pg_build_sqls(t: Utf8<0, 4096>) -> PgSqlSetOut
+    let ddl0: Utf8<0, 8192> = cat_u8192("CREATE TABLE IF NOT EXISTS ", t)
+    let ddl: Utf8<0, 8192> = cat_u8192(ddl0, " (\n    key         TEXT PRIMARY KEY,\n    present     BOOLEAN NOT NULL DEFAULT FALSE,\n    value       BYTEA,\n    version     BIGINT NOT NULL DEFAULT 0,\n    epoch       BIGINT NOT NULL DEFAULT 0,\n    updated_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),\n    lease_owner TEXT,\n    lease_token TEXT,\n    lease_exp   TIMESTAMPTZ\n)")
+    let get0: Utf8<0, 8192> = cat_u8192("SELECT key, value, version, epoch, updated_at FROM ", t)
+    let get_sql: Utf8<0, 8192> = cat_u8192(get0, " WHERE key = $1 AND present = TRUE")
+    let batch_pfx: Utf8<0, 8192> = cat_u8192(get0, " WHERE present = TRUE AND key IN (")
+
+    let c1: Utf8<0, 8192> = cat_u8192("WITH\ncur AS (\n    SELECT key, present, version, epoch, updated_at, lease_token, lease_exp\n    FROM ", t)
+    let c2: Utf8<0, 8192> = cat_u8192(c1, "\n    WHERE key = $1\n    FOR UPDATE\n),\nchk AS (\n    SELECT\n        CASE\n            WHEN $5 > 0 AND $5 < cur.epoch THEN 'fenced'\n            WHEN $5 = 0 AND $4 = '' AND cur.epoch > 0 THEN 'fenced'\n            WHEN cur.lease_token IS NOT NULL AND ($4 = '' OR $4 <> cur.lease_token) THEN 'invalid_lease'\n            WHEN cur.lease_token IS NOT NULL AND clock_timestamp() >= cur.lease_exp THEN 'invalid_lease'\n            WHEN cur.lease_token IS NOT NULL AND $5 > 0 AND $5 <> cur.epoch THEN 'invalid_lease'\n            WHEN cur.lease_token IS NULL AND $4 <> '' THEN 'invalid_lease'\n            WHEN (CASE WHEN cur.present THEN cur.version ELSE 0::bigint END) <> $3 THEN 'cas_mismatch'\n            WHEN cur.present AND cur.version >= 9223372036854775807 THEN 'cas_mismatch'\n            ELSE 'ok'\n        END AS status,\n        CASE\n            WHEN cur.lease_token IS NOT NULL THEN cur.epoch\n            WHEN $5 > 0 THEN $5\n            ELSE cur.epoch\n        END AS next_epoch,\n        CASE WHEN cur.present THEN cur.version ELSE 0::bigint END AS curr_ver,\n        cur.updated_at AS prev_updated_at\n    FROM cur\n),\nupd AS (\n    UPDATE ")
+    let c3: Utf8<0, 8192> = cat_u8192(c2, t)
+    let c4: Utf8<0, 8192> = cat_u8192(c3, "\n    SET\n        present    = TRUE,\n        value      = $2,\n        version    = chk.curr_ver + 1,\n        epoch      = chk.next_epoch,\n        updated_at = GREATEST(clock_timestamp(), chk.prev_updated_at)\n    FROM chk\n    WHERE ")
+    let c5: Utf8<0, 8192> = cat_u8192(c4, t)
+    let c6: Utf8<0, 8192> = cat_u8192(c5, ".key = $1\n      AND chk.status = 'ok'\n    RETURNING ")
+    let c7: Utf8<0, 8192> = cat_u8192(c6, cat_u8192(t, cat_u8192(".key, ", cat_u8192(t, cat_u8192(".value, ", t)))))
+    let c8: Utf8<0, 8192> = cat_u8192(c7, cat_u8192(".version, ", cat_u8192(t, cat_u8192(".epoch, ", cat_u8192(t, ".updated_at\n),\nins AS (\n    INSERT INTO ")))))
+    let c9: Utf8<0, 8192> = cat_u8192(c8, cat_u8192(t, " (key, present, value, version, epoch, updated_at)\n    SELECT $1, TRUE, $2, 1, $5, clock_timestamp()\n    WHERE NOT EXISTS (SELECT 1 FROM cur)\n      AND $4 = ''\n      AND $3 = 0\n    ON CONFLICT (key) DO NOTHING\n    RETURNING key, value, version, epoch, updated_at\n)\nSELECT 'ok'::text AS status, key, value, version, epoch, updated_at FROM upd\nUNION ALL\nSELECT 'ok'::text AS status, key, value, version, epoch, updated_at FROM ins\nUNION ALL\nSELECT chk.status, NULL::text, NULL::bytea, NULL::bigint, NULL::bigint, NULL::timestamptz\nFROM chk\nWHERE chk.status <> 'ok'\nUNION ALL\nSELECT\n    CASE\n        WHEN $4 <> '' THEN 'invalid_lease'\n        ELSE 'cas_mismatch'\n    END AS status,\n    NULL::text, NULL::bytea, NULL::bigint, NULL::bigint, NULL::timestamptz\nWHERE NOT EXISTS (SELECT 1 FROM cur)\n  AND NOT EXISTS (SELECT 1 FROM ins)"))
+
+    let f1: Utf8<0, 8192> = cat_u8192("INSERT INTO ", t)
+    let f2: Utf8<0, 8192> = cat_u8192(f1, " (key, present, value, version, epoch, updated_at, lease_owner, lease_token, lease_exp)\nVALUES (\n    $1,\n    FALSE,\n    NULL,\n    0,\n    GREATEST(1::bigint, $4::bigint),\n    clock_timestamp(),\n    $2,\n    $3,\n    clock_timestamp() + ($5::bigint * INTERVAL '1 microsecond')\n)\nON CONFLICT (key) DO UPDATE\nSET\n    epoch       = GREATEST(")
+    let f3: Utf8<0, 8192> = cat_u8192(f2, cat_u8192(t, ".epoch + 1, $4::bigint),\n    lease_owner = EXCLUDED.lease_owner,\n    lease_token = EXCLUDED.lease_token,\n    lease_exp   = EXCLUDED.lease_exp\nWHERE "))
+    let fence_sql: Utf8<0, 8192> = cat_u8192(f3, cat_u8192(t, ".epoch < 9223372036854775807\nRETURNING key, lease_owner, epoch, lease_token, lease_exp"))
+
+    PgSqlSetOut {
+        ddl_sql: ddl,
+        get_sql: get_sql,
+        batch_get_prefix: batch_pfx,
+        cas_sql: c9,
+        fence_sql: fence_sql
+    }
+end
+
+# ---------------------------------------------------------------------------
+# Verification Boundary Scenarios & Property Checks (faric test)
+# ---------------------------------------------------------------------------
+
+export pure fn spec_cas_suite() -> Bool
+    let key_ok: Bool = validate_key_bytes(b"k1") && !validate_key_bytes(b"") && !validate_key_bytes(b"a\x00b") && !validate_key_bytes(b"\xff\xfe")
+    let f0: Bool = validate_fence_request(b"k", b"o", 1i64) == 0i64
+    let f1: Bool = validate_fence_request(b"", b"o", 1i64) == 4i64
+    let f2: Bool = validate_fence_request(b"k", b"", 1i64) == 5i64
+    let f3: Bool = validate_fence_request(b"k", b"o", 0i64) == 5i64
+    let fence_ok: Bool = f0 && f1 && f2 && f3
+
+    # CAS transition boundary: insert, update, fencing, expiry boundary (exp-1ns ok, exp err), MaxUint64 cap
+    let c_ins: CasTransitionOut = eval_cas_transition(CasTransitionReq {
+        key: b"k1", expected_version: 0u64, req_fence_epoch: 0u64, req_lease_token: b"",
+        has_entry: false, curr_version: 0u64, entry_epoch: 0u64,
+        has_lease: false, lease_epoch: 0u64, lease_token: b"",
+        lease_has_expiry: false, now_sec: 100i64, now_nsec: 0i64, exp_sec: 0i64, exp_nsec: 0i64
+    })
+    let c_exp_ok: CasTransitionOut = eval_cas_transition(CasTransitionReq {
+        key: b"k1", expected_version: 1u64, req_fence_epoch: 2u64, req_lease_token: b"tok",
+        has_entry: true, curr_version: 1u64, entry_epoch: 2u64,
+        has_lease: true, lease_epoch: 2u64, lease_token: b"tok",
+        lease_has_expiry: true, now_sec: 100i64, now_nsec: 999i64, exp_sec: 100i64, exp_nsec: 1000i64
+    })
+    let c_exp_at: CasTransitionOut = eval_cas_transition(CasTransitionReq {
+        key: b"k1", expected_version: 1u64, req_fence_epoch: 2u64, req_lease_token: b"tok",
+        has_entry: true, curr_version: 1u64, entry_epoch: 2u64,
+        has_lease: true, lease_epoch: 2u64, lease_token: b"tok",
+        lease_has_expiry: true, now_sec: 100i64, now_nsec: 1000i64, exp_sec: 100i64, exp_nsec: 1000i64
+    })
+    let c_unfenced: CasTransitionOut = eval_cas_transition(CasTransitionReq {
+        key: b"k1", expected_version: 1u64, req_fence_epoch: 0u64, req_lease_token: b"",
+        has_entry: true, curr_version: 1u64, entry_epoch: 2u64,
+        has_lease: false, lease_epoch: 0u64, lease_token: b"",
+        lease_has_expiry: false, now_sec: 100i64, now_nsec: 0i64, exp_sec: 0i64, exp_nsec: 0i64
+    })
+    let c_maxver: CasTransitionOut = eval_cas_transition(CasTransitionReq {
+        key: b"k1", expected_version: max_u64(), req_fence_epoch: 0u64, req_lease_token: b"",
+        has_entry: true, curr_version: max_u64(), entry_epoch: 0u64,
+        has_lease: false, lease_epoch: 0u64, lease_token: b"",
+        lease_has_expiry: false, now_sec: 100i64, now_nsec: 0i64, exp_sec: 0i64, exp_nsec: 0i64
+    })
+    let f_maxep: FenceTransitionOut = eval_fence_lease_transition(FenceTransitionReq {
+        key: b"k1", owner: b"o1", ttl_ns: 1000i64, min_epoch: 0u64,
+        has_entry: false, entry_epoch: 0u64, has_lease: true, lease_epoch: max_u64()
+    })
+
+    let b1: Bool = key_ok && fence_ok && c_ins.ok && c_ins.next_version == 1u64 && c_ins.next_epoch == 0u64
+    let b2: Bool = c_exp_ok.ok && c_exp_ok.next_version == 2u64 && c_exp_ok.next_epoch == 2u64
+    let b3: Bool = !c_exp_at.ok && c_exp_at.err_code == 5i64 && !c_unfenced.ok && c_unfenced.err_code == 3i64
+    let b4: Bool = !c_maxver.ok && c_maxver.err_code == 2i64 && !f_maxep.ok && f_maxep.err_code == 3i64
+    b1 && b2 && b3 && b4
+end
+
+export pure fn spec_wal_and_rpc_suite() -> Bool
+    let w_enc: WalHeaderEncodeOut = encode_wal_header_prefix(WalHeaderEncodeIn {
+        op: 1u8, flags: 0u8, seq: 7u64, epoch: 3u64, entry_version: 2u64, expires_at: -123i64,
+        key_len: 2u64, val_len: 4u64, owner_len: 1u64, token_len: 0u64, max_payload: 64i64
+    })
+    let w_hdr60: Bytes<0, 134217728> = cat_bytes(w_enc.header56, b"\x00\x00\x00\x00")
+    let w_dec_ok: WalHeaderDecodeOut = decode_wal_header(w_hdr60, 71i64, 64i64, 0u32)
+    let w_dec_torn: WalHeaderDecodeOut = decode_wal_header(w_hdr60, 70i64, 64i64, 0u32)
+    let w_bad_magic: WalHeaderDecodeOut = decode_wal_header(cat_bytes(b"BAD!", slice_bytes(w_hdr60, 4u64, 60u64)), 71i64, 64i64, 0u32)
+    let w_rep_ok: WalReplayValidateOut = validate_wal_replay_record(1u8, 6u64, 7u64, 3u64, 2u64, 2u64)
+    let w_rep_bad: WalReplayValidateOut = validate_wal_replay_record(1u8, 7u64, 7u64, 3u64, 2u64, 2u64)
+
+    let r_enc: RpcHeaderEncodeOut = encode_rpc_header(4u8, 1u8, 2u8, 99u64, -500i64, 12u64, 64i64)
+    let r_dec: RpcHeaderDecodeOut = decode_rpc_header(r_enc.header28, 64i64)
+    let r_over: RpcHeaderEncodeOut = encode_rpc_header(4u8, 0u8, 0u8, 1u64, 0i64, 65u64, 64i64)
+    let cas_wire: Bytes<0, 134217728> = encode_rpc_cas_req(b"k1", 5u64, true, b"", b"tok", 9u64)
+    let cas_dec: RpcCasReqOut = decode_rpc_cas_req(cas_wire)
+    let ent_wire: Bytes<0, 134217728> = encode_rpc_entry(b"k1", false, b"", 3u64, 9u64, true, 1700000000i64, 42i64)
+    let ent_dec: RpcEntryAtOut = decode_rpc_entry_at(ent_wire, 0u64, true)
+    let pg_id: PgIdentOut = pg_quote_table_ident(b"public.cas\"tbl")
+    let pg_bad: PgIdentOut = pg_quote_table_ident(b"a.b.c")
+
+    let w_bad_op: WalHeaderEncodeOut = encode_wal_header_prefix(WalHeaderEncodeIn {
+        op: 9u8, flags: 0u8, seq: 1u64, epoch: 0u64, entry_version: 1u64, expires_at: 0i64,
+        key_len: 1u64, val_len: 1u64, owner_len: 0u64, token_len: 0u64, max_payload: 64i64
+    })
+    let w_bad_flags: WalHeaderEncodeOut = encode_wal_header_prefix(WalHeaderEncodeIn {
+        op: 1u8, flags: 2u8, seq: 1u64, epoch: 0u64, entry_version: 1u64, expires_at: 0i64,
+        key_len: 1u64, val_len: 1u64, owner_len: 0u64, token_len: 0u64, max_payload: 64i64
+    })
+    let w_bad_size: WalHeaderEncodeOut = encode_wal_header_prefix(WalHeaderEncodeIn {
+        op: 1u8, flags: 0u8, seq: 1u64, epoch: 0u64, entry_version: 1u64, expires_at: 0i64,
+        key_len: 33u64, val_len: 32u64, owner_len: 0u64, token_len: 0u64, max_payload: 64i64
+    })
+    let w_del_ok: WalEngineCasOut = eval_wal_engine_cas(WalEngineCasIn {
+        key_empty: false, expected_version: 2u64, req_delete: true, req_epoch: 1u64, req_owner: b"", req_token: b"t1",
+        has_entry: true, curr_version: 2u64, has_lease: true, lease_epoch: 1u64, lease_owner: b"o1", lease_token: b"t1",
+        lease_has_expiry: true, now_sec: 100i64, now_nsec: 500i64, exp_sec: 100i64, exp_nsec: 500i64,
+        curr_seq: 10u64, val_is_nil: true
+    })
+    let w_exp_gt: WalEngineCasOut = eval_wal_engine_cas(WalEngineCasIn {
+        key_empty: false, expected_version: 2u64, req_delete: false, req_epoch: 1u64, req_owner: b"o1", req_token: b"t1",
+        has_entry: true, curr_version: 2u64, has_lease: true, lease_epoch: 1u64, lease_owner: b"o1", lease_token: b"t1",
+        lease_has_expiry: true, now_sec: 100i64, now_nsec: 501i64, exp_sec: 100i64, exp_nsec: 500i64,
+        curr_seq: 10u64, val_is_nil: false
+    })
+    let r_lease_err: RpcLeaseOut = decode_rpc_lease(cat_bytes(encode_rpc_lease(b"k", b"o", 1u64, b"t", false, 0i64, 0i64), b"\x00"))
+    let r_fence_err: RpcFenceReqOut = decode_rpc_fence_req(cat_bytes(encode_rpc_fence_req(b"k", b"o", 1u64, 10i64), b"\x00"))
+    let r_batch_err: RpcBatchHeaderOut = decode_rpc_batch_header(b"\x00\x00\x00\x02\x00\x01", 4u64)
+
+    let ok1: Bool = w_enc.ok && w_enc.total_len == 71u64 && w_dec_ok.ok && !w_dec_ok.torn_tail && w_dec_ok.expires_at == -123i64 && w_dec_ok.seq == 7u64
+    let ok2: Bool = w_dec_torn.ok && w_dec_torn.torn_tail && !w_bad_magic.ok && str_eq(w_bad_magic.err_kind, "bad_magic") && w_rep_ok.ok && !w_rep_bad.ok
+    let ok3: Bool = r_enc.ok && r_dec.ok && r_dec.is_response && r_dec.request_id == 99u64 && r_dec.deadline_ns == -500i64 && r_dec.payload_len == 12u64 && !r_over.ok
+    let ok4: Bool = cas_dec.ok && cas_dec.val_is_nil && cas_dec.expected_version == 5u64 && cas_dec.fence_epoch == 9u64
+    let ok5: Bool = ent_dec.ok && !ent_dec.val_is_nil && ent_dec.val.len() == 0u64 && ent_dec.has_time && ent_dec.unix_sec == 1700000000i64
+    let ok6: Bool = pg_id.ok && str_eq(pg_id.ident, "\"public\".\"cas\"\"tbl\"") && !pg_bad.ok
+    let ok7: Bool = !w_bad_op.ok && !w_bad_flags.ok && !w_bad_size.ok
+    let ok8: Bool = w_del_ok.ok && w_del_ok.op == 2u8 && w_del_ok.flags == 1u8 && w_del_ok.next_version == 0u64 && w_del_ok.use_lease_owner && !w_exp_gt.ok && w_exp_gt.err_code == 10i64
+    let ok9: Bool = !r_lease_err.ok && !r_fence_err.ok && !r_batch_err.ok
+    ok1 && ok2 && ok3 && ok4 && ok5 && ok6 && ok7 && ok8 && ok9
+end
+
+export pure fn prop_fence_monotonic_epoch(min_ep: UInt64) -> Bool
+    let cur: UInt64 = 10u64
+    let out: FenceTransitionOut = eval_fence_lease_transition(FenceTransitionReq {
+        key: b"k", owner: b"o", ttl_ns: 1000i64, min_epoch: min_ep,
+        has_entry: true, entry_epoch: cur, has_lease: false, lease_epoch: 0u64
+    })
+    out.ok && out.next_epoch > cur && out.next_epoch >= min_ep
+end
+
+export pure fn spec_pg_and_status_suite() -> Bool
+    let s1: Bool = rpc_status_from_cas_err(1i64, false, false, false) == 1u8
+    let s2: Bool = rpc_status_from_cas_err(3i64, false, false, false) == 3u8
+    let s3: Bool = rpc_status_from_cas_err(0i64, true, false, false) == 7u8
+    let s4: Bool = rpc_status_from_cas_err(0i64, false, false, true) == 10u8
+    let p1: Bool = pg_is_fatal_severity(b"fatal", b"") && !pg_is_fatal_severity(b"ERROR", b"ERROR")
+    let p2: Bool = pg_map_cas_status(b"ok") == 0i64 && pg_map_cas_status(b"fenced") == 3i64
+    let p3: Bool = pg_check_batch_unique_count(32767i64) && !pg_check_batch_unique_count(32768i64)
+    s1 && s2 && s3 && s4 && p1 && p2 && p3
+end
+
+export pure fn spec_cas_entry(x: Int64) -> Bool
+    x >= 0i64 && spec_cas_suite() && spec_wal_and_rpc_suite() && spec_pg_and_status_suite()
+end
+
+export pure fn prop_fence_epoch_i64(m: Int64) -> Bool
+    if m < 0i64 then
+        true
+    else
+        prop_fence_monotonic_epoch(m as UInt64)
+    end
+end

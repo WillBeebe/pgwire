@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/WillBeebe/pgwire/cas"
+	"github.com/WillBeebe/pgwire/cas/internal/faricas"
 )
 
 const casTimestampOwnerPrefix = "\x00cas-ts:"
@@ -131,36 +132,46 @@ func (s *CASStore) CompareAndSwap(ctx context.Context, req cas.CASRequest) (cas.
 	if e.closed || e.file == nil {
 		return cas.Entry{}, cas.ErrClosed
 	}
-	if err := cas.ValidateKey(req.Key); err != nil {
-		return cas.Entry{}, err
-	}
 
 	now := s.nowLocked()
 	cur, hasEntry := e.entries[req.Key]
 	wLease, hasLease := e.leases[req.Key]
 
-	keyEpoch := s.effectiveEpochLocked(cur, hasEntry, wLease, hasLease)
-	var activeLease *cas.Lease
-	if hasLease {
-		cl := leaseToCAS(wLease)
-		activeLease = &cl
+	fReq := faricas.CasTransitionReq{
+		Key:             []byte(req.Key),
+		ExpectedVersion: req.ExpectedVersion,
+		ReqFenceEpoch:   req.FenceEpoch,
+		ReqLeaseToken:   []byte(req.LeaseToken),
+		HasEntry:        hasEntry,
+		CurrVersion:     cur.Version,
+		EntryEpoch:      cur.Epoch,
+		HasLease:        hasLease,
+		LeaseEpoch:      wLease.Epoch,
+		LeaseToken:      []byte(wLease.Token),
+		NowSec:          now.Unix(),
+		NowNsec:         int64(now.Nanosecond()),
+	}
+	if hasLease && !wLease.ExpiresAt.IsZero() {
+		fReq.LeaseHasExpiry = true
+		exp := wLease.ExpiresAt.UTC()
+		fReq.ExpSec = exp.Unix()
+		fReq.ExpNsec = int64(exp.Nanosecond())
 	}
 
-	effectiveEpoch, err := validateCASFenceAndLease(req, keyEpoch, activeLease, now)
+	out, err := faricas.TryEvalCasTransition(fReq)
 	if err != nil {
-		return cas.Entry{}, err
+		return cas.Entry{}, cas.ErrInvalidKey
 	}
-
-	var currVersion uint64
-	if hasEntry {
-		currVersion = cur.Version
+	if !out.Ok {
+		return cas.Entry{}, mapCasSentinel(out.ErrCode)
 	}
-	if req.ExpectedVersion != currVersion || currVersion == math.MaxUint64 {
+	if e.seq == math.MaxUint64 {
 		return cas.Entry{}, cas.ErrCASMismatch
 	}
 
 	nextSeq := e.seq + 1
-	nextVer := currVersion + 1
+	nextVer := out.NextVersion
+	effectiveEpoch := out.NextEpoch
 	var flags uint8
 	var val []byte
 	if req.Value == nil {
@@ -223,28 +234,42 @@ func (s *CASStore) FenceLease(ctx context.Context, req cas.FenceRequest) (cas.Le
 	if e.closed || e.file == nil {
 		return cas.Lease{}, cas.ErrClosed
 	}
-	if err := cas.ValidateFenceRequest(req); err != nil {
-		return cas.Lease{}, err
-	}
 
 	cur, hasEntry := e.entries[req.Key]
 	wLease, hasLease := e.leases[req.Key]
-	curEpoch := s.effectiveEpochLocked(cur, hasEntry, wLease, hasLease)
-	if curEpoch == math.MaxUint64 {
+	fout, err := faricas.TryEvalFenceLeaseTransition(faricas.FenceTransitionReq{
+		Key:        []byte(req.Key),
+		Owner:      []byte(req.Owner),
+		TtlNs:      int64(req.TTL),
+		MinEpoch:   req.MinEpoch,
+		HasEntry:   hasEntry,
+		EntryEpoch: cur.Epoch,
+		HasLease:   hasLease,
+		LeaseEpoch: wLease.Epoch,
+	})
+	if err != nil {
+		return cas.Lease{}, cas.ErrInvalidKey
+	}
+	if !fout.Ok {
+		return cas.Lease{}, mapCasSentinel(fout.ErrCode)
+	}
+	if e.seq == math.MaxUint64 {
 		return cas.Lease{}, cas.ErrFenced
 	}
 
 	nextSeq := e.seq + 1
-	nextEpoch := curEpoch + 1
-	if req.MinEpoch > nextEpoch {
-		nextEpoch = req.MinEpoch
-	}
+	nextEpoch := fout.NextEpoch
 
 	token := generateFenceToken(nextEpoch, nextSeq)
 	now := s.nowLocked()
 	expiresAt := now.Add(req.TTL)
-	expiresAtNano := clampExpiresAtNano(expiresAt)
-	if expiresAtNano == math.MaxInt64 && expiresAt.After(maxUnixNanoTime) {
+	afterMax := expiresAt.After(maxUnixNanoTime)
+	var rawNano int64
+	if !afterMax {
+		rawNano = expiresAt.UnixNano()
+	}
+	expiresAtNano := faricas.WalClampExpiresNano(afterMax, rawNano)
+	if afterMax {
 		expiresAt = maxUnixNanoTime
 	}
 
@@ -287,20 +312,9 @@ func (s *CASStore) nowLocked() time.Time {
 	return time.Now().UTC()
 }
 
-func (s *CASStore) effectiveEpochLocked(ent Entry, hasEntry bool, lease Lease, hasLease bool) uint64 {
-	var epoch uint64
-	if hasEntry {
-		epoch = ent.Epoch
-	}
-	if hasLease && lease.Epoch > epoch {
-		epoch = lease.Epoch
-	}
-	return epoch
-}
-
 func (s *CASStore) entryToCASLocked(key string, ent Entry) cas.Entry {
 	wLease, hasLease := s.engine.leases[key]
-	epoch := s.effectiveEpochLocked(ent, true, wLease, hasLease)
+	epoch := faricas.WalEffectiveEpoch(true, ent.Epoch, hasLease, wLease.Epoch)
 	return cas.Entry{
 		Key:       ent.Key,
 		Value:     cas.CloneBytes(ent.Value),
@@ -320,34 +334,23 @@ func leaseToCAS(l Lease) cas.Lease {
 	}
 }
 
-func validateCASFenceAndLease(req cas.CASRequest, keyEpoch uint64, lease *cas.Lease, now time.Time) (uint64, error) {
-	if req.FenceEpoch > 0 && req.FenceEpoch < keyEpoch {
-		return 0, cas.ErrFenced
+func mapCasSentinel(code int64) error {
+	switch code {
+	case 1:
+		return cas.ErrNotFound
+	case 2:
+		return cas.ErrCASMismatch
+	case 3:
+		return cas.ErrFenced
+	case 4:
+		return cas.ErrInvalidKey
+	case 5:
+		return cas.ErrInvalidLease
+	case 6:
+		return cas.ErrClosed
+	default:
+		return cas.ErrCASMismatch
 	}
-	if req.FenceEpoch == 0 && req.LeaseToken == "" && keyEpoch > 0 {
-		return 0, cas.ErrFenced
-	}
-
-	if lease != nil {
-		if req.LeaseToken == "" || req.LeaseToken != lease.Token {
-			return 0, cas.ErrInvalidLease
-		}
-		if !lease.ExpiresAt.IsZero() && !now.Before(lease.ExpiresAt) {
-			return 0, cas.ErrInvalidLease
-		}
-		if req.FenceEpoch > 0 && req.FenceEpoch != lease.Epoch {
-			return 0, cas.ErrInvalidLease
-		}
-		return lease.Epoch, nil
-	}
-
-	if req.LeaseToken != "" {
-		return 0, cas.ErrInvalidLease
-	}
-	if req.FenceEpoch > 0 {
-		return req.FenceEpoch, nil
-	}
-	return keyEpoch, nil
 }
 
 func encodeUpdatedAtOwner(t time.Time) string {
@@ -364,35 +367,28 @@ func decodeUpdatedAtOwner(owner string, seq uint64) time.Time {
 	return time.Unix(0, int64(seq)).UTC()
 }
 
-func clampExpiresAtNano(t time.Time) int64 {
-	if t.After(maxUnixNanoTime) {
-		return math.MaxInt64
-	}
-	ns := t.UnixNano()
-	if ns <= 0 {
-		return 1
-	}
-	return ns
-}
-
 func mapWALError(err error) error {
 	if err == nil {
 		return nil
 	}
+	var walCode int64
 	switch {
 	case errors.Is(err, ErrNotFound):
-		return fmt.Errorf("%w: %v", cas.ErrNotFound, err)
+		walCode = 1
 	case errors.Is(err, ErrCASConflict):
-		return fmt.Errorf("%w: %v", cas.ErrCASMismatch, err)
+		walCode = 2
 	case errors.Is(err, ErrLeaseExpired):
-		return fmt.Errorf("%w: %v", cas.ErrInvalidLease, err)
+		walCode = 4
 	case errors.Is(err, ErrFenced):
-		return fmt.Errorf("%w: %v", cas.ErrFenced, err)
+		walCode = 3
 	case errors.Is(err, ErrInvalidKey):
-		return fmt.Errorf("%w: %v", cas.ErrInvalidKey, err)
+		walCode = 7
 	case errors.Is(err, ErrClosed):
-		return fmt.Errorf("%w: %v", cas.ErrClosed, err)
-	default:
+		walCode = 6
+	}
+	casCode := faricas.WalMapCasError(walCode)
+	if casCode == 0 {
 		return err
 	}
+	return fmt.Errorf("%w: %v", mapCasSentinel(casCode), err)
 }

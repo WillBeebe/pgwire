@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/WillBeebe/pgwire/cas"
+	"github.com/WillBeebe/pgwire/cas/internal/faricas"
 )
 
 // ClientOption configures a Client.
@@ -249,8 +250,8 @@ func (c *Client) call(ctx context.Context, op uint8, reqPayload []byte) ([]byte,
 	}
 	var deadlineNs int64
 	if dl, ok := ctx.Deadline(); ok {
-		rem := time.Until(dl)
-		if rem <= 0 {
+		valid := faricas.RpcValidateDeadlineNs(true, time.Until(dl).Nanoseconds())
+		if !valid.F0 {
 			c.writeMu.Unlock()
 			c.removePending(reqID)
 			if err := ctx.Err(); err != nil {
@@ -258,10 +259,7 @@ func (c *Client) call(ctx context.Context, op uint8, reqPayload []byte) ([]byte,
 			}
 			return nil, context.DeadlineExceeded
 		}
-		deadlineNs = rem.Nanoseconds()
-		if deadlineNs <= 0 {
-			deadlineNs = 1
-		}
+		deadlineNs = valid.F1
 	}
 	writeErr := writeFrame(c.conn, frameHeader{
 		Op:         op,

@@ -2,25 +2,19 @@ package rpc
 
 import (
 	"context"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"strings"
 	"time"
 
 	"github.com/WillBeebe/pgwire/cas"
+	"github.com/WillBeebe/pgwire/cas/internal/faricas"
 )
 
 const (
-	rpcMagic   uint32 = 0x43415352 // "CASR"
-	rpcVersion uint8  = 1
-
-	frameHeaderSize      = 28
-	defaultMaxFrameSize  = 64 << 20 // 64 MiB
-	nilBytesSentinelLen  = uint32(0xffffffff)
-	maxWireKeyCountLimit = 1 << 20
+	frameHeaderSize     = 28
+	defaultMaxFrameSize = 64 << 20 // 64 MiB
 )
 
 const (
@@ -37,17 +31,7 @@ const (
 )
 
 const (
-	statusOK               uint8 = 0
-	statusNotFound         uint8 = 1
-	statusCASMismatch      uint8 = 2
-	statusFenced           uint8 = 3
-	statusInvalidKey       uint8 = 4
-	statusInvalidLease     uint8 = 5
-	statusClosed           uint8 = 6
-	statusCanceled         uint8 = 7
-	statusDeadlineExceeded uint8 = 8
-	statusInternal         uint8 = 9
-	statusMalformedFrame   uint8 = 10
+	statusOK uint8 = 0
 )
 
 var (
@@ -76,28 +60,22 @@ func readFrame(r io.Reader, maxPayload int) (frameHeader, []byte, error) {
 	if _, err := io.ReadFull(r, buf[:]); err != nil {
 		return frameHeader{}, nil, err
 	}
-
-	magic := binary.BigEndian.Uint32(buf[0:4])
-	if magic != rpcMagic {
-		return frameHeader{}, nil, fmt.Errorf("%w: bad magic 0x%08x", ErrMalformedFrame, magic)
+	dec, err := faricas.TryDecodeRpcHeader(buf[:], int64(maxPayload))
+	if err != nil {
+		return frameHeader{}, nil, fmt.Errorf("%w: %v", ErrMalformedFrame, err)
 	}
-	ver := buf[4]
-	if ver != rpcVersion {
-		return frameHeader{}, nil, fmt.Errorf("%w: unsupported version %d", ErrMalformedFrame, ver)
+	if !dec.Ok {
+		return frameHeader{}, nil, fmt.Errorf("%w: %s (%d)", ErrMalformedFrame, dec.ErrKind, dec.BadVal)
 	}
 
 	hdr := frameHeader{
-		Op:         buf[5],
-		Flags:      buf[6],
-		Status:     buf[7],
-		RequestID:  binary.BigEndian.Uint64(buf[8:16]),
-		DeadlineNs: int64(binary.BigEndian.Uint64(buf[16:24])),
-		PayloadLen: binary.BigEndian.Uint32(buf[24:28]),
+		Op:         dec.Op,
+		Flags:      dec.Flags,
+		Status:     dec.Status,
+		RequestID:  dec.RequestId,
+		DeadlineNs: dec.DeadlineNs,
+		PayloadLen: uint32(dec.PayloadLen),
 	}
-	if maxPayload > 0 && int(hdr.PayloadLen) > maxPayload {
-		return frameHeader{}, nil, fmt.Errorf("%w: payload length %d exceeds max %d", ErrMalformedFrame, hdr.PayloadLen, maxPayload)
-	}
-
 	if hdr.PayloadLen == 0 {
 		return hdr, nil, nil
 	}
@@ -109,22 +87,16 @@ func readFrame(r io.Reader, maxPayload int) (frameHeader, []byte, error) {
 }
 
 func writeFrame(w io.Writer, hdr frameHeader, payload []byte, maxPayload int) error {
-	if maxPayload > 0 && len(payload) > maxPayload {
-		return fmt.Errorf("%w: payload length %d exceeds max %d", ErrMalformedFrame, len(payload), maxPayload)
+	enc, err := faricas.TryEncodeRpcHeader(hdr.Op, hdr.Flags, hdr.Status, hdr.RequestID, hdr.DeadlineNs, uint64(len(payload)), int64(maxPayload))
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrMalformedFrame, err)
 	}
-	if uint64(len(payload)) > math.MaxUint32 {
-		return fmt.Errorf("%w: payload length %d overflows uint32", ErrMalformedFrame, len(payload))
+	if !enc.Ok {
+		return fmt.Errorf("%w: %s (len=%d)", ErrMalformedFrame, enc.ErrKind, len(payload))
 	}
 
 	buf := make([]byte, frameHeaderSize+len(payload))
-	binary.BigEndian.PutUint32(buf[0:4], rpcMagic)
-	buf[4] = rpcVersion
-	buf[5] = hdr.Op
-	buf[6] = hdr.Flags
-	buf[7] = hdr.Status
-	binary.BigEndian.PutUint64(buf[8:16], hdr.RequestID)
-	binary.BigEndian.PutUint64(buf[16:24], uint64(hdr.DeadlineNs))
-	binary.BigEndian.PutUint32(buf[24:28], uint32(len(payload)))
+	copy(buf[:frameHeaderSize], enc.Header28)
 	copy(buf[frameHeaderSize:], payload)
 	return writeAll(w, buf)
 }
@@ -147,61 +119,58 @@ func encodeErrorStatus(err error) (uint8, []byte) {
 	if err == nil {
 		return statusOK, nil
 	}
-	var code uint8
+	var casCode int64
 	switch {
 	case errors.Is(err, cas.ErrNotFound):
-		code = statusNotFound
+		casCode = 1
 	case errors.Is(err, cas.ErrCASMismatch):
-		code = statusCASMismatch
+		casCode = 2
 	case errors.Is(err, cas.ErrFenced):
-		code = statusFenced
+		casCode = 3
 	case errors.Is(err, cas.ErrInvalidKey):
-		code = statusInvalidKey
+		casCode = 4
 	case errors.Is(err, cas.ErrInvalidLease):
-		code = statusInvalidLease
+		casCode = 5
 	case errors.Is(err, cas.ErrClosed):
-		code = statusClosed
-	case errors.Is(err, context.Canceled):
-		code = statusCanceled
-	case errors.Is(err, context.DeadlineExceeded):
-		code = statusDeadlineExceeded
-	case errors.Is(err, ErrMalformedFrame):
-		code = statusMalformedFrame
-	default:
-		code = statusInternal
+		casCode = 6
 	}
-	return code, appendString(nil, err.Error())
+	code := faricas.RpcStatusFromCasErr(
+		casCode,
+		errors.Is(err, context.Canceled),
+		errors.Is(err, context.DeadlineExceeded),
+		errors.Is(err, ErrMalformedFrame),
+	)
+	msgPayload, encErr := faricas.TryEncodeRpcStatusMsg([]byte(err.Error()))
+	if encErr != nil {
+		return code, nil
+	}
+	return code, msgPayload
 }
 
 func decodeStatusError(status uint8, payload []byte) error {
 	if status == statusOK {
 		return nil
 	}
-	msg := ""
-	if len(payload) > 0 {
-		r := wireReader{rem: payload}
-		if s, err := r.readString(); err == nil {
-			msg = s
-		}
-	}
-	switch status {
-	case statusNotFound:
+	rawMsg, _ := faricas.TryDecodeRpcStatusMsg(payload)
+	msg := string(rawMsg)
+	switch faricas.RpcStatusToCasErr(status) {
+	case 1:
 		return wrapSentinel(cas.ErrNotFound, msg)
-	case statusCASMismatch:
+	case 2:
 		return wrapSentinel(cas.ErrCASMismatch, msg)
-	case statusFenced:
+	case 3:
 		return wrapSentinel(cas.ErrFenced, msg)
-	case statusInvalidKey:
+	case 4:
 		return wrapSentinel(cas.ErrInvalidKey, msg)
-	case statusInvalidLease:
+	case 5:
 		return wrapSentinel(cas.ErrInvalidLease, msg)
-	case statusClosed:
+	case 6:
 		return wrapSentinel(cas.ErrClosed, msg)
-	case statusCanceled:
+	case 7:
 		return wrapSentinel(context.Canceled, msg)
-	case statusDeadlineExceeded:
+	case 8:
 		return wrapSentinel(context.DeadlineExceeded, msg)
-	case statusMalformedFrame:
+	case 10:
 		return wrapSentinel(ErrMalformedFrame, msg)
 	default:
 		if msg == "" {
@@ -220,19 +189,19 @@ func wrapSentinel(sentinel error, msg string) error {
 }
 
 func encodeGetRequest(key string) []byte {
-	return appendString(make([]byte, 0, 4+len(key)), key)
+	b, _ := faricas.TryEncodeRpcGetReq([]byte(key))
+	return b
 }
 
 func decodeGetRequest(payload []byte) (string, error) {
-	r := wireReader{rem: payload}
-	key, err := r.readString()
+	out, err := faricas.TryDecodeRpcGetReq(payload)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("%w: %v", ErrMalformedFrame, err)
 	}
-	if len(r.rem) != 0 {
-		return "", fmt.Errorf("%w: trailing bytes in get request", ErrMalformedFrame)
+	if !out.Ok {
+		return "", fmt.Errorf("%w: %s", ErrMalformedFrame, out.ErrMsg)
 	}
-	return key, nil
+	return string(out.Data), nil
 }
 
 func encodeBatchGetRequest(keys []string) []byte {
@@ -241,31 +210,36 @@ func encodeBatchGetRequest(keys []string) []byte {
 		size += 4 + len(k)
 	}
 	buf := make([]byte, 0, size)
-	buf = binary.BigEndian.AppendUint32(buf, uint32(len(keys)))
+	buf = append(buf, faricas.EncodeU32Be(uint32(len(keys)))...)
 	for _, k := range keys {
-		buf = appendString(buf, k)
+		buf = append(buf, faricas.EncodeU32Be(uint32(len(k)))...)
+		buf = append(buf, k...)
 	}
 	return buf
 }
 
 func decodeBatchGetRequest(payload []byte) ([]string, error) {
-	r := wireReader{rem: payload}
-	count, err := r.readUint32()
+	hdr, err := faricas.TryDecodeRpcBatchHeader(payload, 4)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %v", ErrMalformedFrame, err)
 	}
-	if count > maxWireKeyCountLimit || int(count) > len(r.rem)/4 {
-		return nil, fmt.Errorf("%w: invalid batch key count %d", ErrMalformedFrame, count)
+	if !hdr.Ok {
+		return nil, fmt.Errorf("%w: %s (%d)", ErrMalformedFrame, hdr.ErrMsg, hdr.Count)
 	}
-	keys := make([]string, count)
+	keys := make([]string, hdr.Count)
+	pos := hdr.NextPos
 	for i := range keys {
-		k, err := r.readString()
+		item, err := faricas.TryDecodeRpcStringAt(payload, pos)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("%w: %v", ErrMalformedFrame, err)
 		}
-		keys[i] = k
+		if !item.Ok {
+			return nil, fmt.Errorf("%w: %s", ErrMalformedFrame, item.ErrMsg)
+		}
+		keys[i] = string(item.Data)
+		pos = item.NextPos
 	}
-	if len(r.rem) != 0 {
+	if int(pos) != len(payload) {
 		return nil, fmt.Errorf("%w: trailing bytes in batch get request", ErrMalformedFrame)
 	}
 	return keys, nil
@@ -273,310 +247,159 @@ func decodeBatchGetRequest(payload []byte) ([]string, error) {
 
 func encodeBatchGetResponse(entries map[string]cas.Entry) []byte {
 	buf := make([]byte, 0, 4+len(entries)*64)
-	buf = binary.BigEndian.AppendUint32(buf, uint32(len(entries)))
+	buf = append(buf, faricas.EncodeU32Be(uint32(len(entries)))...)
 	for _, ent := range entries {
-		buf = appendEntry(buf, ent)
+		buf = append(buf, encodeEntry(ent)...)
 	}
 	return buf
 }
 
 func decodeBatchGetResponse(payload []byte) (map[string]cas.Entry, error) {
-	r := wireReader{rem: payload}
-	count, err := r.readUint32()
+	hdr, err := faricas.TryDecodeRpcBatchHeader(payload, 20)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %v", ErrMalformedFrame, err)
 	}
-	if count > maxWireKeyCountLimit || int(count) > len(r.rem)/20 {
-		return nil, fmt.Errorf("%w: invalid batch entry count %d", ErrMalformedFrame, count)
+	if !hdr.Ok {
+		return nil, fmt.Errorf("%w: %s (%d)", ErrMalformedFrame, hdr.ErrMsg, hdr.Count)
 	}
-	out := make(map[string]cas.Entry, count)
-	for range count {
-		ent, err := r.readEntry()
+	out := make(map[string]cas.Entry, hdr.Count)
+	pos := hdr.NextPos
+	for range hdr.Count {
+		res, err := faricas.TryDecodeRpcEntryAt(payload, pos, false)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("%w: %v", ErrMalformedFrame, err)
 		}
-		out[ent.Key] = ent
+		if !res.Ok {
+			return nil, fmt.Errorf("%w: %s", ErrMalformedFrame, res.ErrMsg)
+		}
+		out[string(res.Key)] = entryFromFaricas(res)
+		pos = res.NextPos
 	}
-	if len(r.rem) != 0 {
+	if int(pos) != len(payload) {
 		return nil, fmt.Errorf("%w: trailing bytes in batch get response", ErrMalformedFrame)
 	}
 	return out, nil
 }
 
 func encodeCASRequest(req cas.CASRequest) []byte {
-	buf := make([]byte, 0, 28+len(req.Key)+len(req.Value)+len(req.LeaseToken))
-	buf = appendString(buf, req.Key)
-	buf = binary.BigEndian.AppendUint64(buf, req.ExpectedVersion)
-	buf = appendBytes(buf, req.Value)
-	buf = appendString(buf, req.LeaseToken)
-	buf = binary.BigEndian.AppendUint64(buf, req.FenceEpoch)
-	return buf
+	b, _ := faricas.TryEncodeRpcCasReq([]byte(req.Key), req.ExpectedVersion, req.Value == nil, req.Value, []byte(req.LeaseToken), req.FenceEpoch)
+	return b
 }
 
 func decodeCASRequest(payload []byte) (cas.CASRequest, error) {
-	r := wireReader{rem: payload}
-	key, err := r.readString()
+	out, err := faricas.TryDecodeRpcCasReq(payload)
 	if err != nil {
-		return cas.CASRequest{}, err
+		return cas.CASRequest{}, fmt.Errorf("%w: %v", ErrMalformedFrame, err)
 	}
-	expVer, err := r.readUint64()
-	if err != nil {
-		return cas.CASRequest{}, err
-	}
-	val, err := r.readBytes()
-	if err != nil {
-		return cas.CASRequest{}, err
-	}
-	tok, err := r.readString()
-	if err != nil {
-		return cas.CASRequest{}, err
-	}
-	epoch, err := r.readUint64()
-	if err != nil {
-		return cas.CASRequest{}, err
-	}
-	if len(r.rem) != 0 {
-		return cas.CASRequest{}, fmt.Errorf("%w: trailing bytes in CAS request", ErrMalformedFrame)
+	if !out.Ok {
+		return cas.CASRequest{}, fmt.Errorf("%w: %s", ErrMalformedFrame, out.ErrMsg)
 	}
 	return cas.CASRequest{
-		Key:             key,
-		ExpectedVersion: expVer,
-		Value:           val,
-		LeaseToken:      tok,
-		FenceEpoch:      epoch,
+		Key:             string(out.Key),
+		ExpectedVersion: out.ExpectedVersion,
+		Value:           bytesFromFaricas(out.ValIsNil, out.Val),
+		LeaseToken:      string(out.LeaseToken),
+		FenceEpoch:      out.FenceEpoch,
 	}, nil
 }
 
 func encodeFenceRequest(req cas.FenceRequest) []byte {
-	buf := make([]byte, 0, 24+len(req.Key)+len(req.Owner))
-	buf = appendString(buf, req.Key)
-	buf = appendString(buf, req.Owner)
-	buf = binary.BigEndian.AppendUint64(buf, req.MinEpoch)
-	buf = binary.BigEndian.AppendUint64(buf, uint64(req.TTL))
-	return buf
+	b, _ := faricas.TryEncodeRpcFenceReq([]byte(req.Key), []byte(req.Owner), req.MinEpoch, int64(req.TTL))
+	return b
 }
 
 func decodeFenceRequest(payload []byte) (cas.FenceRequest, error) {
-	r := wireReader{rem: payload}
-	key, err := r.readString()
+	out, err := faricas.TryDecodeRpcFenceReq(payload)
 	if err != nil {
-		return cas.FenceRequest{}, err
+		return cas.FenceRequest{}, fmt.Errorf("%w: %v", ErrMalformedFrame, err)
 	}
-	owner, err := r.readString()
-	if err != nil {
-		return cas.FenceRequest{}, err
-	}
-	minEpoch, err := r.readUint64()
-	if err != nil {
-		return cas.FenceRequest{}, err
-	}
-	ttlRaw, err := r.readUint64()
-	if err != nil {
-		return cas.FenceRequest{}, err
-	}
-	if len(r.rem) != 0 {
-		return cas.FenceRequest{}, fmt.Errorf("%w: trailing bytes in fence request", ErrMalformedFrame)
+	if !out.Ok {
+		return cas.FenceRequest{}, fmt.Errorf("%w: %s", ErrMalformedFrame, out.ErrMsg)
 	}
 	return cas.FenceRequest{
-		Key:      key,
-		Owner:    owner,
-		MinEpoch: minEpoch,
-		TTL:      time.Duration(int64(ttlRaw)),
+		Key:      string(out.Key),
+		Owner:    string(out.Owner),
+		MinEpoch: out.MinEpoch,
+		TTL:      time.Duration(out.TtlNs),
 	}, nil
 }
 
 func encodeEntry(e cas.Entry) []byte {
-	return appendEntry(make([]byte, 0, 40+len(e.Key)+len(e.Value)), e)
+	hasTime := !e.UpdatedAt.IsZero()
+	var sec, nsec int64
+	if hasTime {
+		u := e.UpdatedAt.UTC()
+		sec = u.Unix()
+		nsec = int64(u.Nanosecond())
+	}
+	b, _ := faricas.TryEncodeRpcEntry([]byte(e.Key), e.Value == nil, e.Value, e.Version, e.Epoch, hasTime, sec, nsec)
+	return b
 }
 
 func decodeEntry(payload []byte) (cas.Entry, error) {
-	r := wireReader{rem: payload}
-	e, err := r.readEntry()
+	out, err := faricas.TryDecodeRpcEntryAt(payload, 0, true)
 	if err != nil {
-		return cas.Entry{}, err
+		return cas.Entry{}, fmt.Errorf("%w: %v", ErrMalformedFrame, err)
 	}
-	if len(r.rem) != 0 {
-		return cas.Entry{}, fmt.Errorf("%w: trailing bytes in entry", ErrMalformedFrame)
+	if !out.Ok {
+		return cas.Entry{}, fmt.Errorf("%w: %s", ErrMalformedFrame, out.ErrMsg)
 	}
-	return e, nil
+	return entryFromFaricas(out), nil
 }
 
 func encodeLease(l cas.Lease) []byte {
-	buf := make([]byte, 0, 32+len(l.Key)+len(l.Owner)+len(l.Token))
-	buf = appendString(buf, l.Key)
-	buf = appendString(buf, l.Owner)
-	buf = binary.BigEndian.AppendUint64(buf, l.Epoch)
-	buf = appendString(buf, l.Token)
-	buf = appendTime(buf, l.ExpiresAt)
-	return buf
+	hasTime := !l.ExpiresAt.IsZero()
+	var sec, nsec int64
+	if hasTime {
+		u := l.ExpiresAt.UTC()
+		sec = u.Unix()
+		nsec = int64(u.Nanosecond())
+	}
+	b, _ := faricas.TryEncodeRpcLease([]byte(l.Key), []byte(l.Owner), l.Epoch, []byte(l.Token), hasTime, sec, nsec)
+	return b
 }
 
 func decodeLease(payload []byte) (cas.Lease, error) {
-	r := wireReader{rem: payload}
-	key, err := r.readString()
+	out, err := faricas.TryDecodeRpcLease(payload)
 	if err != nil {
-		return cas.Lease{}, err
+		return cas.Lease{}, fmt.Errorf("%w: %v", ErrMalformedFrame, err)
 	}
-	owner, err := r.readString()
-	if err != nil {
-		return cas.Lease{}, err
+	if !out.Ok {
+		return cas.Lease{}, fmt.Errorf("%w: %s", ErrMalformedFrame, out.ErrMsg)
 	}
-	epoch, err := r.readUint64()
-	if err != nil {
-		return cas.Lease{}, err
-	}
-	token, err := r.readString()
-	if err != nil {
-		return cas.Lease{}, err
-	}
-	expiresAt, err := r.readTime()
-	if err != nil {
-		return cas.Lease{}, err
-	}
-	if len(r.rem) != 0 {
-		return cas.Lease{}, fmt.Errorf("%w: trailing bytes in lease", ErrMalformedFrame)
+	var expiresAt time.Time
+	if out.HasTime {
+		expiresAt = time.Unix(out.UnixSec, out.Nsec).UTC()
 	}
 	return cas.Lease{
-		Key:       key,
-		Owner:     owner,
-		Epoch:     epoch,
-		Token:     token,
+		Key:       string(out.Key),
+		Owner:     string(out.Owner),
+		Epoch:     out.Epoch,
+		Token:     string(out.Token),
 		ExpiresAt: expiresAt,
 	}, nil
 }
 
-func appendEntry(buf []byte, e cas.Entry) []byte {
-	buf = appendString(buf, e.Key)
-	buf = appendBytes(buf, e.Value)
-	buf = binary.BigEndian.AppendUint64(buf, e.Version)
-	buf = binary.BigEndian.AppendUint64(buf, e.Epoch)
-	buf = appendTime(buf, e.UpdatedAt)
-	return buf
-}
-
-func appendString(buf []byte, s string) []byte {
-	buf = binary.BigEndian.AppendUint32(buf, uint32(len(s)))
-	return append(buf, s...)
-}
-
-func appendBytes(buf []byte, b []byte) []byte {
-	if b == nil {
-		return binary.BigEndian.AppendUint32(buf, nilBytesSentinelLen)
-	}
-	buf = binary.BigEndian.AppendUint32(buf, uint32(len(b)))
-	return append(buf, b...)
-}
-
-func appendTime(buf []byte, t time.Time) []byte {
-	if t.IsZero() {
-		return append(buf, 0)
-	}
-	u := t.UTC()
-	buf = append(buf, 1)
-	buf = binary.BigEndian.AppendUint64(buf, uint64(u.Unix()))
-	buf = binary.BigEndian.AppendUint32(buf, uint32(u.Nanosecond()))
-	return buf
-}
-
-type wireReader struct {
-	rem []byte
-}
-
-func (r *wireReader) readUint32() (uint32, error) {
-	if len(r.rem) < 4 {
-		return 0, fmt.Errorf("%w: unexpected EOF reading uint32", ErrMalformedFrame)
-	}
-	v := binary.BigEndian.Uint32(r.rem[:4])
-	r.rem = r.rem[4:]
-	return v, nil
-}
-
-func (r *wireReader) readUint64() (uint64, error) {
-	if len(r.rem) < 8 {
-		return 0, fmt.Errorf("%w: unexpected EOF reading uint64", ErrMalformedFrame)
-	}
-	v := binary.BigEndian.Uint64(r.rem[:8])
-	r.rem = r.rem[8:]
-	return v, nil
-}
-
-func (r *wireReader) readString() (string, error) {
-	n, err := r.readUint32()
-	if err != nil {
-		return "", err
-	}
-	if uint64(n) > uint64(len(r.rem)) {
-		return "", fmt.Errorf("%w: string length %d exceeds remaining %d", ErrMalformedFrame, n, len(r.rem))
-	}
-	s := string(r.rem[:n])
-	r.rem = r.rem[n:]
-	return s, nil
-}
-
-func (r *wireReader) readBytes() ([]byte, error) {
-	n, err := r.readUint32()
-	if err != nil {
-		return nil, err
-	}
-	if n == nilBytesSentinelLen {
-		return nil, nil
-	}
-	if uint64(n) > uint64(len(r.rem)) {
-		return nil, fmt.Errorf("%w: bytes length %d exceeds remaining %d", ErrMalformedFrame, n, len(r.rem))
-	}
-	if n == 0 {
-		return []byte{}, nil
-	}
-	cp := make([]byte, n)
-	copy(cp, r.rem[:n])
-	r.rem = r.rem[n:]
-	return cp, nil
-}
-
-func (r *wireReader) readTime() (time.Time, error) {
-	if len(r.rem) < 1 {
-		return time.Time{}, fmt.Errorf("%w: unexpected EOF reading time marker", ErrMalformedFrame)
-	}
-	nonZero := r.rem[0]
-	r.rem = r.rem[1:]
-	if nonZero == 0 {
-		return time.Time{}, nil
-	}
-	if len(r.rem) < 12 {
-		return time.Time{}, fmt.Errorf("%w: unexpected EOF reading time", ErrMalformedFrame)
-	}
-	sec := int64(binary.BigEndian.Uint64(r.rem[:8]))
-	nsec := int64(binary.BigEndian.Uint32(r.rem[8:12]))
-	r.rem = r.rem[12:]
-	return time.Unix(sec, nsec).UTC(), nil
-}
-
-func (r *wireReader) readEntry() (cas.Entry, error) {
-	key, err := r.readString()
-	if err != nil {
-		return cas.Entry{}, err
-	}
-	val, err := r.readBytes()
-	if err != nil {
-		return cas.Entry{}, err
-	}
-	ver, err := r.readUint64()
-	if err != nil {
-		return cas.Entry{}, err
-	}
-	epoch, err := r.readUint64()
-	if err != nil {
-		return cas.Entry{}, err
-	}
-	updatedAt, err := r.readTime()
-	if err != nil {
-		return cas.Entry{}, err
+func entryFromFaricas(out faricas.RpcEntryAtOut) cas.Entry {
+	var updatedAt time.Time
+	if out.HasTime {
+		updatedAt = time.Unix(out.UnixSec, out.Nsec).UTC()
 	}
 	return cas.Entry{
-		Key:       key,
-		Value:     val,
-		Version:   ver,
-		Epoch:     epoch,
+		Key:       string(out.Key),
+		Value:     bytesFromFaricas(out.ValIsNil, out.Val),
+		Version:   out.Version,
+		Epoch:     out.Epoch,
 		UpdatedAt: updatedAt,
-	}, nil
+	}
+}
+
+func bytesFromFaricas(isNil bool, b []byte) []byte {
+	if isNil {
+		return nil
+	}
+	if len(b) == 0 {
+		return []byte{}
+	}
+	return cas.CloneBytes(b)
 }
