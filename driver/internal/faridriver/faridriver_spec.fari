@@ -1,0 +1,42 @@
+generator gen_row_count
+  kind int_range
+  output Int64
+  min_int 0
+  max_int 9223372036854775807
+end
+
+generator gen_isolation
+  kind int_range
+  output Int64
+  min_int -2
+  max_int 9
+end
+
+property row_count_roundtrip
+  forall v: Int64 from gen_row_count
+  invariant prop_row_count_roundtrip(v)
+  max_cases 64
+  shrink_max_steps 8
+end
+
+property begin_read_only_suffix
+  forall isolation: Int64 from gen_isolation
+  invariant prop_begin_read_only_suffix(isolation)
+  max_cases 64
+  shrink_max_steps 8
+end
+
+scenario command_tag_boundaries
+  entry spec_command_tags
+  seed 42
+  event at 0ms call
+  assert tags_ok spec_command_tags() == true "command tag verbs, limits and refusals"
+  assert spaces_ok spec_command_tag_spaces() == true "command tag separators"
+end
+
+scenario begin_sql_levels
+  entry spec_begin_sql
+  seed 42
+  event at 0ms call
+  assert levels_ok spec_begin_sql() == true "BEGIN text for each isolation level"
+end

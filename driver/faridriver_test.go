@@ -6,6 +6,8 @@ import (
 	"math"
 	"testing"
 	"unicode"
+
+	"github.com/WillBeebe/pgwire/driver/internal/faridriver"
 )
 
 func TestParseCommandTag(t *testing.T) {
@@ -83,6 +85,19 @@ func TestBuildBeginSQL(t *testing.T) {
 			if got != want || (err == nil) != supported {
 				t.Errorf("buildBeginSQL(%d, %v) = %q, %v; want %q, supported %v", level, readOnly, got, err, want, supported)
 			}
+		}
+	}
+}
+
+// The same checks run under "faric test" from faridriver_spec.fari.
+func TestFariSpecChecks(t *testing.T) {
+	for name, check := range map[string]func() (bool, error){
+		"command tags":       faridriver.TrySpecCommandTags,
+		"command tag spaces": faridriver.TrySpecCommandTagSpaces,
+		"begin sql":          faridriver.TrySpecBeginSql,
+	} {
+		if ok, err := check(); err != nil || !ok {
+			t.Errorf("%s = %v, %v; want true, nil", name, ok, err)
 		}
 	}
 }
