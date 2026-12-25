@@ -33,6 +33,10 @@ pure fn space_len(tag: Bytes<0, 65536>, i: UInt64) -> UInt64
   if b0 == 32u8 || (b0 >= 9u8 && b0 <= 13u8) then
     return 1u64
   end
+  # Multi-byte whitespace starts at 194 or above, so ASCII is done here.
+  if b0 < 194u8 then
+    return 0u64
+  end
   let b1: UInt8 = tag.at(i + 1u64).unwrap_or(0u8)
   if b0 == 194u8 && (b1 == 133u8 || b1 == 160u8) then
     return 2u64

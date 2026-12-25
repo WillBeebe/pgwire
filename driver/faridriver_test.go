@@ -5,6 +5,7 @@ import (
 	"database/sql/driver"
 	"math"
 	"testing"
+	"unicode"
 )
 
 func TestParseCommandTag(t *testing.T) {
@@ -42,6 +43,22 @@ func TestParseCommandTag(t *testing.T) {
 		got, ok := parseCommandTag(tc.tag)
 		if got != tc.want || ok != tc.ok {
 			t.Errorf("parseCommandTag(%q) = %d, %v; want %d, %v", tc.tag, got, ok, tc.want, tc.ok)
+		}
+	}
+}
+
+// Exactly the characters Go treats as whitespace separate fields.
+func TestParseCommandTagSeparators(t *testing.T) {
+	for r := rune(0); r <= 0xffff; r++ {
+		tag := "UPDATE" + string(r) + "5"
+		if _, ok := parseCommandTag(tag); ok != unicode.IsSpace(r) {
+			t.Errorf("parseCommandTag(%q) ok = %v, want %v", tag, ok, !ok)
+		}
+	}
+	for b := 0x80; b <= 0xff; b++ {
+		tag := "UPDATE" + string([]byte{byte(b)}) + "5"
+		if _, ok := parseCommandTag(tag); ok {
+			t.Errorf("parseCommandTag(%q) accepted an invalid separator", tag)
 		}
 	}
 }
