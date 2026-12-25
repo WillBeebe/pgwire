@@ -1,0 +1,244 @@
+fari 5
+
+export application faridriver
+
+profile
+  name "pgwire_faridriver_v1"
+  max_loop_steps 1048576
+  max_alloc_bytes 1048576
+  max_call_depth 32
+end
+
+export record CommandTagOut
+  ok: Bool
+  rows: Int64
+end
+
+export record BeginSqlOut
+  ok: Bool
+  sql: Utf8<0, 128>
+end
+
+record Field
+  found: Bool
+  start: UInt64
+  stop: UInt64
+end
+
+# --- Command tags ---
+
+# Width in bytes of the Unicode whitespace character at i, or 0 if there is none.
+pure fn space_len(tag: Bytes<0, 65536>, i: UInt64) -> UInt64
+  let b0: UInt8 = tag.at(i).unwrap_or(0u8)
+  if b0 == 32u8 || (b0 >= 9u8 && b0 <= 13u8) then
+    return 1u64
+  end
+  # Multi-byte whitespace starts at 194 or above, so ASCII is done here.
+  if b0 < 194u8 then
+    return 0u64
+  end
+  let b1: UInt8 = tag.at(i + 1u64).unwrap_or(0u8)
+  if b0 == 194u8 && (b1 == 133u8 || b1 == 160u8) then
+    return 2u64
+  end
+  let b2: UInt8 = tag.at(i + 2u64).unwrap_or(0u8)
+  if b0 == 225u8 && b1 == 154u8 && b2 == 128u8 then
+    return 3u64
+  end
+  if b0 == 226u8 && b1 == 128u8 && ((b2 >= 128u8 && b2 <= 138u8) || b2 == 168u8 || b2 == 169u8 || b2 == 175u8) then
+    return 3u64
+  end
+  if b0 == 226u8 && b1 == 129u8 && b2 == 159u8 then
+    return 3u64
+  end
+  if b0 == 227u8 && b1 == 128u8 && b2 == 128u8 then
+    return 3u64
+  end
+  0u64
+end
+
+pure fn next_field(tag: Bytes<0, 65536>, from: UInt64) -> Field
+  let n: UInt64 = tag.len()
+  let start: UInt64 = repeat max_iters 65537 with i: UInt64 = from
+    let idx: UInt64 = i
+    if idx >= n then break n end
+    let w: UInt64 = space_len(tag, idx)
+    if w == 0u64 then break idx end
+    continue(idx + w)
+  end
+  let stop: UInt64 = repeat max_iters 65537 with j: UInt64 = start
+    let jdx: UInt64 = j
+    if jdx >= n then break n end
+    if space_len(tag, jdx) > 0u64 then break jdx end
+    continue(jdx + 1u64)
+  end
+  Field { found: start < n, start: start, stop: stop }
+end
+
+pure fn field_bytes(tag: Bytes<0, 65536>, f: Field) -> Bytes<0, 65536>
+  let r: Result<Bytes<0, 65536>, Unit> = tag.slice(f.start, f.stop)
+  match r
+    Ok(v) -> v
+    Err(_) -> b""
+  end
+end
+
+# Base-10 signed 64-bit integer: optional sign, then one or more digits.
+pure fn parse_rows(s: Bytes<0, 65536>) -> CommandTagOut
+  let n: UInt64 = s.len()
+  let first: UInt8 = s.at(0u64).unwrap_or(0u8)
+  let negative: Bool = first == 45u8
+  let from: UInt64 = if first == 43u8 || first == 45u8 then 1u64 else 0u64 end
+  if from >= n then
+    return CommandTagOut { ok: false, rows: 0i64 }
+  end
+  let limit: UInt64 = if negative then 9223372036854775808u64 else 9223372036854775807u64 end
+  let parsed: (Bool, UInt64) = repeat max_iters 65537 with i: UInt64 = from, acc: UInt64 = 0u64
+    let idx: UInt64 = i
+    let cur: UInt64 = acc
+    if idx >= n then break (true, cur) end
+    let b: UInt8 = s.at(idx).unwrap_or(0u8)
+    if b < 48u8 || b > 57u8 then break (false, 0u64) end
+    let d: UInt64 = (b - 48u8) as UInt64
+    if cur > (limit - d) / 10u64 then break (false, 0u64) end
+    continue(idx + 1u64, cur * 10u64 + d)
+  end
+  if !parsed.0 then
+    return CommandTagOut { ok: false, rows: 0i64 }
+  end
+  if !negative then
+    return CommandTagOut { ok: true, rows: parsed.1 as Int64 }
+  end
+  if parsed.1 == 9223372036854775808u64 then
+    return CommandTagOut { ok: true, rows: -9223372036854775807i64 - 1i64 }
+  end
+  CommandTagOut { ok: true, rows: 0i64 - (parsed.1 as Int64) }
+end
+
+# Rows affected, from "INSERT <oid> <rows>" or "<verb> <rows>".
+export pure fn parse_command_tag(tag: Bytes<0, 65536>) -> CommandTagOut
+  let f1: Field = next_field(tag, 0u64)
+  let f2: Field = next_field(tag, f1.stop)
+  let f3: Field = next_field(tag, f2.stop)
+  let f4: Field = next_field(tag, f3.stop)
+  let verb: Bytes<0, 65536> = field_bytes(tag, f1)
+  if f3.found && !f4.found && verb.eq(b"INSERT") then
+    return parse_rows(field_bytes(tag, f3))
+  end
+  let counted: Bool = verb.eq(b"UPDATE") || verb.eq(b"DELETE") || verb.eq(b"SELECT") || verb.eq(b"MERGE") || verb.eq(b"MOVE") || verb.eq(b"FETCH") || verb.eq(b"COPY")
+  if f2.found && !f3.found && counted then
+    return parse_rows(field_bytes(tag, f2))
+  end
+  CommandTagOut { ok: false, rows: 0i64 }
+end
+
+# --- Transaction start ---
+
+# isolation is the numeric value of database/sql.IsolationLevel.
+export pure fn build_begin_sql(isolation: Int64, read_only: Bool) -> BeginSqlOut
+  if isolation < 0i64 || isolation == 3i64 || isolation > 7i64 then
+    return BeginSqlOut { ok: false, sql: "" }
+  end
+  let base: Utf8<0, 128> = if isolation == 0i64 then
+    "BEGIN"
+  else if isolation == 1i64 then
+    "BEGIN ISOLATION LEVEL READ UNCOMMITTED"
+  else if isolation == 2i64 then
+    "BEGIN ISOLATION LEVEL READ COMMITTED"
+  else if isolation == 4i64 || isolation == 5i64 then
+    "BEGIN ISOLATION LEVEL REPEATABLE READ"
+  else
+    "BEGIN ISOLATION LEVEL SERIALIZABLE"
+  end end end end
+  if !read_only then
+    return BeginSqlOut { ok: true, sql: base }
+  end
+  let r: Result<Utf8<0, 128>, Unit> = base.concat(" READ ONLY")
+  match r
+    Ok(v) -> BeginSqlOut { ok: true, sql: v }
+    Err(_) -> BeginSqlOut { ok: false, sql: "" }
+  end
+end
+
+# --- Boundary Tests (P7 generators, properties, scenarios) ---
+
+pure fn tag_gives(tag: Bytes<0, 65536>, rows: Int64) -> Bool
+  let out: CommandTagOut = parse_command_tag(tag)
+  out.ok && out.rows == rows
+end
+
+pure fn tag_has_no_rows(tag: Bytes<0, 65536>) -> Bool
+  let out: CommandTagOut = parse_command_tag(tag)
+  !out.ok && out.rows == 0i64
+end
+
+pure fn begin_gives(isolation: Int64, sql: Utf8<0, 128>) -> Bool
+  let out: BeginSqlOut = build_begin_sql(isolation, false)
+  out.ok && out.sql.eq(sql)
+end
+
+pure fn join_bytes(a: Bytes<0, 64>, b: Bytes<0, 64>) -> Bytes<0, 64>
+  let r: Result<Bytes<0, 64>, Unit> = a.concat(b)
+  match r
+    Ok(v) -> v
+    Err(_) -> b""
+  end
+end
+
+# Digits of a value that is not negative.
+pure fn digits(v: Int64) -> Bytes<0, 64>
+  repeat max_iters 20 with rest: Int64 = v, acc: Bytes<0, 64> = b""
+    let cur: Int64 = rest
+    let d: UInt64 = (cur % 10i64) as UInt64
+    let one: Result<Bytes<0, 64>, Unit> = b"0123456789".slice(d, d + 1u64)
+    let digit: Bytes<0, 64> = match one
+      Ok(c) -> c
+      Err(_) -> b""
+    end
+    let text: Bytes<0, 64> = join_bytes(digit, acc)
+    if cur < 10i64 then break text end
+    continue(cur / 10i64, text)
+  end
+end
+
+# A row count of either sign survives being written into a tag and parsed back.
+export pure fn prop_row_count_roundtrip(v: Int64) -> Bool
+  let text: Bytes<0, 64> = digits(v)
+  tag_gives(join_bytes(b"INSERT 0 ", text), v) && tag_gives(join_bytes(b"UPDATE ", text), v) && tag_gives(join_bytes(b"UPDATE -", text), 0i64 - v)
+end
+
+# Each isolation level is either refused with no SQL, or READ ONLY is a pure suffix.
+export pure fn prop_begin_read_only_suffix(isolation: Int64) -> Bool
+  let rw: BeginSqlOut = build_begin_sql(isolation, false)
+  let ro: BeginSqlOut = build_begin_sql(isolation, true)
+  let supported: Bool = isolation >= 0i64 && isolation <= 7i64 && isolation != 3i64
+  if !supported then
+    return !rw.ok && !ro.ok && rw.sql.eq("") && ro.sql.eq("")
+  end
+  let want: Result<Utf8<0, 128>, Unit> = rw.sql.concat(" READ ONLY")
+  match want
+    Ok(s) -> rw.ok && ro.ok && rw.sql.starts_with("BEGIN") && ro.sql.eq(s)
+    Err(_) -> false
+  end
+end
+
+export pure fn spec_command_tags() -> Bool
+  let verbs: Bool = tag_gives(b"INSERT 0 3", 3i64) && tag_gives(b"UPDATE 1", 1i64) && tag_gives(b"DELETE 0", 0i64) && tag_gives(b"SELECT 12", 12i64) && tag_gives(b"MERGE 2", 2i64) && tag_gives(b"MOVE 2", 2i64) && tag_gives(b"FETCH 2", 2i64) && tag_gives(b"COPY +7", 7i64)
+  let limits: Bool = tag_gives(b"COPY 9223372036854775807", 9223372036854775807i64) && tag_gives(b"COPY -9223372036854775808", -9223372036854775807i64 - 1i64) && tag_has_no_rows(b"COPY 9223372036854775808") && tag_has_no_rows(b"COPY -9223372036854775809")
+  let refused: Bool = tag_has_no_rows(b"") && tag_has_no_rows(b"BEGIN") && tag_has_no_rows(b"update 1") && tag_has_no_rows(b"INSERT 3") && tag_has_no_rows(b"UPDATE 0 3") && tag_has_no_rows(b"INSERT 0 3 4") && tag_has_no_rows(b"UPDATE +") && tag_has_no_rows(b"UPDATE 1x")
+  verbs && limits && refused
+end
+
+export pure fn spec_command_tag_spaces() -> Bool
+  let ascii: Bool = tag_gives(b"  UPDATE\t\n5  ", 5i64) && tag_gives(b"UPDATE\x0b\x0c\r5", 5i64)
+  let wide: Bool = tag_gives(b"UPDATE\xc2\x855", 5i64) && tag_gives(b"UPDATE\xc2\xa05", 5i64) && tag_gives(b"UPDATE\xe1\x9a\x805", 5i64) && tag_gives(b"UPDATE\xe2\x80\x805", 5i64) && tag_gives(b"UPDATE\xe2\x80\x8a5", 5i64) && tag_gives(b"UPDATE\xe2\x80\xa85", 5i64) && tag_gives(b"UPDATE\xe2\x80\xa95", 5i64) && tag_gives(b"UPDATE\xe2\x80\xaf5", 5i64) && tag_gives(b"UPDATE\xe2\x81\x9f5", 5i64) && tag_gives(b"UPDATE\xe3\x80\x805", 5i64)
+  # Zero-width space, a cut-off character and a stray continuation byte.
+  let not_space: Bool = tag_has_no_rows(b"UPDATE\xe2\x80\x8b5") && tag_has_no_rows(b"UPDATE\xe2\x805") && tag_has_no_rows(b"UPDATE\xa05")
+  ascii && wide && not_space
+end
+
+export pure fn spec_begin_sql() -> Bool
+  let weak: Bool = begin_gives(0i64, "BEGIN") && begin_gives(1i64, "BEGIN ISOLATION LEVEL READ UNCOMMITTED") && begin_gives(2i64, "BEGIN ISOLATION LEVEL READ COMMITTED")
+  let strong: Bool = begin_gives(4i64, "BEGIN ISOLATION LEVEL REPEATABLE READ") && begin_gives(5i64, "BEGIN ISOLATION LEVEL REPEATABLE READ") && begin_gives(6i64, "BEGIN ISOLATION LEVEL SERIALIZABLE") && begin_gives(7i64, "BEGIN ISOLATION LEVEL SERIALIZABLE")
+  weak && strong
+end
