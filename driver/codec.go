@@ -6,10 +6,10 @@ import (
 	"fmt"
 	"math"
 	"reflect"
-	"strconv"
 	"strings"
 	"time"
 
+	"github.com/WillBeebe/pgwire/driver/internal/faridriver"
 	"github.com/WillBeebe/pgwire/oids"
 	"github.com/WillBeebe/pgwire/wire"
 )
@@ -330,23 +330,9 @@ func columnPrecisionScale(f wire.FieldDescription) (int64, int64, bool) {
 }
 
 func parseCommandTag(tag string) (int64, bool) {
-	fields := strings.Fields(tag)
-	switch len(fields) {
-	case 3:
-		if fields[0] == "INSERT" {
-			n, err := strconv.ParseInt(fields[2], 10, 64)
-			if err == nil {
-				return n, true
-			}
-		}
-	case 2:
-		switch fields[0] {
-		case "UPDATE", "DELETE", "SELECT", "MERGE", "MOVE", "FETCH", "COPY":
-			n, err := strconv.ParseInt(fields[1], 10, 64)
-			if err == nil {
-				return n, true
-			}
-		}
+	out, err := faridriver.TryParseCommandTag([]byte(tag))
+	if err != nil || !out.Ok {
+		return 0, false
 	}
-	return 0, false
+	return out.Rows, true
 }

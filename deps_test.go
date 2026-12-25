@@ -26,6 +26,7 @@ var expectedPackages = []string{
 	"github.com/WillBeebe/pgwire/cas/wal",
 	"github.com/WillBeebe/pgwire/cmd/casd",
 	"github.com/WillBeebe/pgwire/driver",
+	"github.com/WillBeebe/pgwire/driver/internal/faridriver",
 	"github.com/WillBeebe/pgwire/oids",
 	"github.com/WillBeebe/pgwire/oids/internal/farioids",
 	"github.com/WillBeebe/pgwire/wire",

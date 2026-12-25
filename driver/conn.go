@@ -2,7 +2,6 @@ package driver
 
 import (
 	"context"
-	"database/sql"
 	"database/sql/driver"
 	"errors"
 	"fmt"
@@ -17,6 +16,7 @@ import (
 	"time"
 
 	"github.com/WillBeebe/pgwire/auth"
+	"github.com/WillBeebe/pgwire/driver/internal/faridriver"
 	"github.com/WillBeebe/pgwire/wire"
 )
 
@@ -514,27 +514,14 @@ func (c *conn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx, e
 }
 
 func buildBeginSQL(opts driver.TxOptions) (string, error) {
-	var b strings.Builder
-	b.WriteString("BEGIN")
-
-	switch sql.IsolationLevel(opts.Isolation) {
-	case sql.LevelDefault:
-	case sql.LevelReadUncommitted:
-		b.WriteString(" ISOLATION LEVEL READ UNCOMMITTED")
-	case sql.LevelReadCommitted:
-		b.WriteString(" ISOLATION LEVEL READ COMMITTED")
-	case sql.LevelRepeatableRead, sql.LevelSnapshot:
-		b.WriteString(" ISOLATION LEVEL REPEATABLE READ")
-	case sql.LevelSerializable, sql.LevelLinearizable:
-		b.WriteString(" ISOLATION LEVEL SERIALIZABLE")
-	default:
+	out, err := faridriver.TryBuildBeginSql(int64(opts.Isolation), opts.ReadOnly)
+	if err != nil {
+		return "", fmt.Errorf("pgwire: build BEGIN: %w", err)
+	}
+	if !out.Ok {
 		return "", fmt.Errorf("pgwire: unsupported isolation level %d", opts.Isolation)
 	}
-
-	if opts.ReadOnly {
-		b.WriteString(" READ ONLY")
-	}
-	return b.String(), nil
+	return out.Sql, nil
 }
 
 func (c *conn) ExecContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
