@@ -165,11 +165,11 @@ func TestParseDSN(t *testing.T) {
 // --- Test PKI & In-Process Mock PG Wire v3 Server ---
 
 type mockPKI struct {
-	caPEM       []byte
-	caPool      *x509.CertPool
-	serverCert  tls.Certificate
-	untrusted   tls.Certificate
-	caCertPath  string
+	caPEM      []byte
+	caPool     *x509.CertPool
+	serverCert tls.Certificate
+	untrusted  tls.Certificate
+	caCertPath string
 }
 
 func newMockPKI(t *testing.T, dnsName string) *mockPKI {
